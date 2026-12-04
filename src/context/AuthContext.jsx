@@ -60,6 +60,8 @@ export const AuthProvider = ({ children }) => {
           const res = await authService.getMe();
           if (res && res.success && res.data) {
             setUser(res.data);
+            setLoading(false);
+            return;
           } else {
             localStorage.removeItem('fidus_token');
           }
@@ -68,6 +70,16 @@ export const AuthProvider = ({ children }) => {
           localStorage.removeItem('fidus_token');
         }
       }
+
+      // Auth bypass enabled for testing - auto-login as System Administrator
+      setUser({
+        id: 'fidus_admin_sync',
+        name: 'System Administrator',
+        email: 'consult@fidusmedicals.space',
+        role: 'System Administrator',
+        department: 'Administration',
+        status: 'active',
+      });
       setLoading(false);
     };
 
