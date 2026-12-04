@@ -469,9 +469,21 @@ export default {
       return notFound(pathname, false);
     }
 
-    // Existing files were already served by the static asset router before
-    // this Worker ran. Only unmatched client-side navigation reaches this point.
     const assets = (env as any)?.ASSETS;
+
+    // Serve real static assets through the ASSETS binding.
+    if (assets) {
+      const assetRes = await assets.fetch(request);
+      if (assetRes.status !== 404) {
+        // Prevent stale HTML/asset caching during testing
+        const headers = new Headers(assetRes.headers);
+        if (pathname.endsWith('.html') || pathname === '/' || !pathname.includes('.')) {
+          headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+        return new Response(assetRes.body, { status: assetRes.status, headers });
+      }
+    }
+
     const accept = request.headers.get('Accept') || '';
     const looksLikeAsset = pathname.includes('.');
     const isNavigation =
