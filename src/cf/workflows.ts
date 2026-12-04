@@ -1400,24 +1400,32 @@ export async function listWorkflowItems(ctx: Ctx, token: string | null, type: st
         : type === 'radiology_request' || type === 'radiology_report'
           ? 'LEFT JOIN imaging_report_catalogue_links cl ON cl.imaging_report_id = t.id'
           : '';
+  const catalogueSelect = catalogueJoin
+    ? `,
+              cl.code AS catalogue_code, cl.name_snapshot AS catalogue_name,
+              cl.unit_price AS catalogue_unit_price, cl.currency AS catalogue_currency`
+    : '';
 
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  const rowsRes = await DB()
-    .prepare(
-      `SELECT t.*, u.name AS patient_name, u.email AS patient_email, p.patient_number AS patient_number,
-              cl.code AS catalogue_code, cl.name_snapshot AS catalogue_name,
-              cl.unit_price AS catalogue_unit_price, cl.currency AS catalogue_currency
-         FROM ${table} t
-         LEFT JOIN users u ON u.id = t.patient_user_id
-         LEFT JOIN patient_profiles p ON p.user_id = t.patient_user_id
-         ${catalogueJoin}
-         ${where}
-        ORDER BY t.created_at DESC LIMIT 200`,
-    )
-    .bind(...binds)
-    .all();
+  try {
+    const rowsRes = await DB()
+      .prepare(
+        `SELECT t.*, u.name AS patient_name, u.email AS patient_email, p.patient_number AS patient_number${catalogueSelect}
+           FROM ${table} t
+           LEFT JOIN users u ON u.id = t.patient_user_id
+           LEFT JOIN patient_profiles p ON p.user_id = t.patient_user_id
+           ${catalogueJoin}
+           ${where}
+          ORDER BY t.created_at DESC LIMIT 200`,
+      )
+      .bind(...binds)
+      .all();
 
-  return ok({ items: rowsRes?.results || [], department, scoped: !isAdmin });
+    return ok({ items: rowsRes?.results || [], department, scoped: !isAdmin });
+  } catch (e: any) {
+    console.error('[workflows.listWorkflowItems] failed', { type, table, message: e?.message, stack: String(e?.stack || '').slice(0, 800) });
+    return err(`Unable to load ${type.replace(/_/g, ' ')} list.`, 500);
+  }
 }
 
 function normalizeWhen(date: any, time: any): string | null {

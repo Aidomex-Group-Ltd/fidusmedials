@@ -124,6 +124,7 @@ const ALLOWED_METHODS: Record<string, string[]> = {
   '/api/accommodation/beds': ['POST','OPTIONS'],
   '/api/accommodation/admissions': ['GET','OPTIONS'],
   '/api/accommodation/quote': ['GET','OPTIONS'],
+  '/api/accommodation/change-category': ['POST','OPTIONS'],
   '/api/services': ['GET','POST','OPTIONS'],
   '/api/catalogue/items': ['GET','POST','OPTIONS'],
   '/api/catalogue/meta': ['GET','OPTIONS'],
@@ -435,14 +436,14 @@ async function handleApi(ctx: ExecutionContext, req: Request, pathname: string, 
     case '/api/tasks': { const r = await notifications.listMyTasks(ctx, bearerToken(req), ip); return json(r.json, r.status); }
     case '/api/tasks/status': { const r = await notifications.updateTaskStatus(ctx, bearerToken(req), await readBodyJson(req), ip); return json(r.json, r.status); }
     case '/api/queues/department': { const dept = new URL(req.url).searchParams.get('department') || ''; const r = await notifications.listDepartmentQueue(ctx, bearerToken(req), dept, ip); return json(r.json, r.status); }
-    case '/api/workflows/appointments': { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'appointment',ip):await workflows.createAppointment(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
-    case '/api/workflows/consultations': { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'consultation',ip):await workflows.createConsultation(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
-    case '/api/workflows/lab/requests': { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'lab_request',ip):await workflows.createLabRequest(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
-    case '/api/workflows/lab/results': { const r = await workflows.completeLabResult(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
-    case '/api/workflows/radiology/requests': { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'radiology_request',ip):await workflows.createRadiologyRequest(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
-    case '/api/workflows/radiology/reports': { const r = await workflows.completeRadiologyReport(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
-    case '/api/workflows/pharmacy/prescriptions': { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'prescription',ip):await workflows.createPrescription(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
-    case '/api/workflows/billing/invoices': { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'invoice',ip):await workflows.createInvoice(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/workflows/appointments': { try { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'appointment',ip):await workflows.createAppointment(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); } catch(e:any){ console.error('[api] appointments',e?.message); return json({success:false,message:'Appointments request failed.'},500);} }
+    case '/api/workflows/consultations': { try { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'consultation',ip):await workflows.createConsultation(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); } catch(e:any){ console.error('[api] consultations',e?.message); return json({success:false,message:'Consultations request failed.'},500);} }
+    case '/api/workflows/lab/requests': { try { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'lab_request',ip):await workflows.createLabRequest(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); } catch(e:any){ console.error('[api] lab/requests',e?.message); return json({success:false,message:'Lab requests failed.'},500);} }
+    case '/api/workflows/lab/results': { try { const r = await workflows.completeLabResult(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); } catch(e:any){ console.error('[api] lab/results',e?.message); return json({success:false,message:'Lab result update failed.'},500);} }
+    case '/api/workflows/radiology/requests': { try { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'radiology_request',ip):await workflows.createRadiologyRequest(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); } catch(e:any){ console.error('[api] radiology/requests',e?.message); return json({success:false,message:'Radiology requests failed.'},500);} }
+    case '/api/workflows/radiology/reports': { try { const r = await workflows.completeRadiologyReport(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); } catch(e:any){ console.error('[api] radiology/reports',e?.message); return json({success:false,message:'Radiology report update failed.'},500);} }
+    case '/api/workflows/pharmacy/prescriptions': { try { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'prescription',ip):await workflows.createPrescription(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); } catch(e:any){ console.error('[api] prescriptions',e?.message); return json({success:false,message:'Prescriptions request failed.'},500);} }
+    case '/api/workflows/billing/invoices': { try { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'invoice',ip):await workflows.createInvoice(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); } catch(e:any){ console.error('[api] invoices',e?.message); return json({success:false,message:'Invoices request failed.'},500);} }
     case '/api/workflows/appointments/status': { const r = await workflows.updateAppointmentStatus(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
     case '/api/workflows/lab/status': { const r = await workflows.updateLabStatus(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
     case '/api/lims/specimens': { const r = method==='GET'?await lims.listSpecimens(ctx,bearerToken(req),req.url,ip):await lims.createSpecimen(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
@@ -511,6 +512,10 @@ async function handleApi(ctx: ExecutionContext, req: Request, pathname: string, 
     }
     case '/api/accommodation/quote': {
       const r = await accommodation.quote(ctx, bearerToken(req), req.url, ip);
+      return json(r.json, r.status);
+    }
+    case '/api/accommodation/change-category': {
+      const r = await accommodation.changeAccommodationCategory(ctx, bearerToken(req), await readBodyJson(req), ip);
       return json(r.json, r.status);
     }
     case '/api/services': {

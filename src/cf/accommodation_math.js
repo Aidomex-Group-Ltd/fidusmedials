@@ -21,13 +21,16 @@ export function toDate(value) {
 
 /**
  * Billable nights for a stay. Any started day/night is billable (ceil), and an
- * admission always incurs at least one night. Returns 0 only when a date is
- * missing or invalid.
+ * admission always incurs at least one night. Returns 0 only when admission
+ * date is missing/invalid. A missing discharge date means the stay is still
+ * open, so bill at least 1 night (caller should pass an explicit end date when
+ * finalising).
  */
 export function calculateNights(admittedAt, dischargedAt = new Date()) {
   const start = toDate(admittedAt);
+  if (!start) return 0;
   const end = toDate(dischargedAt);
-  if (!start || !end) return 0;
+  if (!end) return 1; // missing/invalid discharge date => minimum billable night
   const elapsed = end.getTime() - start.getTime();
   if (elapsed <= 0) return 1;
   return Math.max(1, Math.ceil(elapsed / DAY_MS));
@@ -55,3 +58,11 @@ export function buildAccommodationBreakdown({ packageName, packageCode, nightlyR
     currency,
   };
 }
+
+/** Split a billing period at a category change. */
+export function calculateCategoryChangeSplit(periodStart, changeAt, nightlyRate) {
+  const nights = calculateNights(periodStart, changeAt);
+  const rate = Number(nightlyRate) || 0;
+  return { nights, nightlyRate: rate, total: calculateAccommodationCharge(rate, nights) };
+}
+

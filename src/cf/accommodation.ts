@@ -486,8 +486,8 @@ export async function attachAdmissionAccommodation(
     .prepare(
       `INSERT INTO admission_accommodations
          (admission_id, package_id, package_code, package_name, nightly_rate, currency,
-          included_services_json, expected_discharge_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+          included_services_json, expected_discharge_at, period_start_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT admitted_at FROM bed_admissions WHERE id=?), datetime('now')), datetime('now'), datetime('now'))
        ON CONFLICT(admission_id) DO UPDATE SET
          package_id = excluded.package_id,
          package_code = excluded.package_code,
@@ -496,6 +496,7 @@ export async function attachAdmissionAccommodation(
          currency = excluded.currency,
          included_services_json = excluded.included_services_json,
          expected_discharge_at = excluded.expected_discharge_at,
+         period_start_at = COALESCE(admission_accommodations.period_start_at, excluded.period_start_at),
          updated_at = datetime('now')`,
     )
     .bind(
@@ -507,6 +508,7 @@ export async function attachAdmissionAccommodation(
       pkg.currency || 'UGX',
       JSON.stringify(included),
       expected,
+      admissionId,
     )
     .run();
 
@@ -567,7 +569,8 @@ export async function finalizeAdmissionAccommodation(
     };
   }
 
-  const nights = calculateNights(admission.admitted_at, dischargedAt || new Date());
+  const periodStart = toDate((acc as any).period_start_at) || toDate(admission.admitted_at) || new Date();
+  const nights = calculateNights(periodStart, dischargedAt || new Date());
   const total = calculateAccommodationCharge(acc.nightly_rate, nights);
   const currency = acc.currency || 'UGX';
 
@@ -700,6 +703,59 @@ export async function finalizeAdmissionAccommodation(
   };
 }
 
+
+export async function changeAccommodationCategory(ctx: Ctx, token: string | null, body: any, ip?: string) {
+  const a = await requireStaff(ctx, token, ip);
+  if (!a.ok) return a;
+  const db = DB();
+  const admissionId = String(body?.admissionId || body?.admission_id || '').trim();
+  const rawPackage = String(body?.packageId || body?.package_id || body?.packageCode || '').trim();
+  if (!admissionId) return err('admissionId is required.');
+  if (!rawPackage) return err('packageId is required.');
+  const admission = await db.prepare(`SELECT * FROM bed_admissions WHERE id=?`).bind(admissionId).first<any>();
+  if (!admission) return err('Admission not found.', 404);
+  if (admission.discharged_at) return err('Cannot change accommodation category for a discharged admission.', 409);
+  const acc = await db.prepare(`SELECT * FROM admission_accommodations WHERE admission_id=?`).bind(admissionId).first<any>();
+  if (!acc) return err('No accommodation package is attached to this admission.', 409);
+  if (acc.invoice_id) return err('This admission has already been billed. Category cannot be changed after invoicing.', 409);
+  const pkg = await db.prepare(`SELECT * FROM accommodation_packages WHERE active=1 AND (id=? OR code=?)`).bind(rawPackage, rawPackage.toUpperCase()).first<any>();
+  if (!pkg) return err('Selected accommodation package is not available.', 404);
+  if (pkg.id === acc.package_id) return err('Patient is already on this accommodation package.', 409);
+
+  const changeAt = toDate(body?.effectiveAt || body?.effective_at || new Date()) || new Date();
+  const periodStart = toDate(acc.period_start_at) || toDate(admission.admitted_at) || changeAt;
+  if (changeAt.getTime() < periodStart.getTime()) return err('Effective change time cannot be before the current period start.', 400);
+  const nights = calculateNights(periodStart, changeAt);
+  const nightlyRate = Number(acc.nightly_rate || 0);
+  const amount = calculateAccommodationCharge(nightlyRate, nights);
+  const currency = acc.currency || 'UGX';
+  const reason = String(body?.reason || '').slice(0, 500) || null;
+  const patientRefRow = await db.prepare(`SELECT patient_number FROM patient_profiles WHERE user_id=?`).bind(admission.patient_user_id).first<any>();
+  const patientRef = patientRefRow?.patient_number || null;
+
+  const stmts: any[] = [];
+  let invoiceId: string | null = null;
+  let invoiceNumber: string | null = null;
+  if (amount > 0) {
+    invoiceId = uid('inv_');
+    invoiceNumber = 'INV-' + Date.now().toString(36).toUpperCase();
+    const description = `${acc.package_name || 'Accommodation'} (category change) — ${nights} night(s) @ ${currency} ${nightlyRate.toLocaleString()}`;
+    const itemsJson = JSON.stringify([{ description, quantity: nights, unit_price: nightlyRate, amount, meta: { admissionId, fromPackageId: acc.package_id, toPackageId: pkg.id, periodStart: periodStart.toISOString(), periodEnd: changeAt.toISOString() } }]);
+    stmts.push(db.prepare(`INSERT INTO invoices (id, number, patient_user_id, patient_ref, appointment_id, facility, service, items_json, subtotal, discount, tax, total, amount_paid, currency, status, issued_at, due_at, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, NULL, ?, 'Accommodation', ?, ?, 0, 0, ?, 0, ?, 'issued', datetime('now'), NULL, ?, datetime('now'), datetime('now'))`)
+      .bind(invoiceId, invoiceNumber, admission.patient_user_id, patientRef, 'Fidus Medical Center', itemsJson, amount, amount, currency, a.user.sub));
+  }
+  const changeId = uid('accchg_');
+  stmts.push(db.prepare(`INSERT INTO admission_accommodation_changes (id, admission_id, from_package_id, from_package_code, from_package_name, to_package_id, to_package_code, to_package_name, period_start_at, period_end_at, nights, nightly_rate, amount, currency, invoice_id, changed_by, reason, created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`)
+    .bind(changeId, admissionId, acc.package_id, acc.package_code, acc.package_name, pkg.id, pkg.code, pkg.name, periodStart.toISOString(), changeAt.toISOString(), nights, nightlyRate, amount, currency, invoiceId, a.user.sub, reason));
+  stmts.push(db.prepare(`UPDATE admission_accommodations SET previous_package_id=?, package_id=?, package_code=?, package_name=?, nightly_rate=?, currency=?, included_services_json=?, period_start_at=?, change_reason=?, updated_at=datetime('now') WHERE admission_id=?`)
+    .bind(acc.package_id, pkg.id, pkg.code, pkg.name, Number(pkg.nightly_rate||0), pkg.currency||'UGX', JSON.stringify(parseList(pkg.included_services)), changeAt.toISOString(), reason, admissionId));
+
+  await db.batch(stmts);
+  await auth.audit(ctx, 'accommodation_category_changed', actorOf(a.user), admissionId, 'bed_admission', { fromPackageId: acc.package_id, fromPackageCode: acc.package_code, toPackageId: pkg.id, toPackageCode: pkg.code, nights, amount, currency, invoiceId, reason }, ip);
+  return ok({ admissionId, changeId, from: { id: acc.package_id, code: acc.package_code, name: acc.package_name, nightlyRate }, to: { id: pkg.id, code: pkg.code, name: pkg.name, nightlyRate: Number(pkg.nightly_rate||0) }, period: { start: periodStart.toISOString(), end: changeAt.toISOString(), nights, amount, currency, invoiceId, invoiceNumber } });
+}
 // ---------------------------------------------------------------------------
 // Service catalogue (admin-configurable)
 // ---------------------------------------------------------------------------

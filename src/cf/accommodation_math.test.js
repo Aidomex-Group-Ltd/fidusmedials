@@ -5,6 +5,7 @@ import {
   calculateNights,
   calculateAccommodationCharge,
   buildAccommodationBreakdown,
+  calculateCategoryChangeSplit,
 } from './accommodation_math.js';
 
 test('toDate parses SQLite datetime as UTC', () => {
@@ -32,9 +33,10 @@ test('calculateNights never returns less than one for a valid stay', () => {
   assert.equal(calculateNights(admitted, new Date('2026-11-30T10:00:00Z')), 1);
 });
 
-test('calculateNights returns 0 when a date is missing', () => {
+test('calculateNights returns 0 when admission is missing; missing discharge bills minimum 1 night', () => {
   assert.equal(calculateNights(null, new Date()), 0);
-  assert.equal(calculateNights(new Date(), null), 0);
+  assert.equal(calculateNights('2026-12-01T10:00:00Z', null), 1);
+  // undefined uses the function default (now) by JS semantics, not "missing" sentinel
 });
 
 test('calculateAccommodationCharge multiplies rate by whole nights', () => {
@@ -64,3 +66,15 @@ test('buildAccommodationBreakdown reports the configured package', () => {
     },
   );
 });
+
+test('calculateCategoryChangeSplit bills the old rate for nights before change', () => {
+  const split = calculateCategoryChangeSplit('2026-12-01T10:00:00Z', '2026-12-03T10:00:00Z', 30000);
+  assert.deepEqual(split, { nights: 2, nightlyRate: 30000, total: 60000 });
+});
+
+test('included services are a package property and not priced as separate line items', () => {
+  const b = buildAccommodationBreakdown({ packageName: 'Basic Package', packageCode: 'BASIC', nightlyRate: 30000, nights: 2, currency: 'UGX' });
+  assert.equal(b.total, 60000); // only nights * rate; included services never add cost
+  assert.equal(Object.prototype.hasOwnProperty.call(b, 'includedServicesCharge'), false);
+});
+
