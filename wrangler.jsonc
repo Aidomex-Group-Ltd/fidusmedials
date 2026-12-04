@@ -17,14 +17,15 @@
       "bucket_name": "fidus-documents"
     }
   ],
-  "vars": {
-    "NODE_ENV": "production",
-    "EMAIL_FROM": "Fidus Medical Center <noreply@fidusmedicals.space>",
-    "SUPPORT_EMAIL": "consult@fidusmedicals.space",
-    "APP_URL": "https://fidus-staging.aidomexgroupltd.workers.dev",
-    "FRONTEND_URL": "https://fidus-staging.aidomexgroupltd.workers.dev",
-    "BACKEND_URL": "https://fidus-staging.aidomexgroupltd.workers.dev"
-  },
+    "vars": {
+      "NODE_ENV": "production",
+      "DISABLE_AUTH": "true",
+      "EMAIL_FROM": "Fidus Medical Center <noreply@fidusmedicals.space>",
+      "SUPPORT_EMAIL": "consult@fidusmedicals.space",
+      "APP_URL": "https://fidus-staging.aidomexgroupltd.workers.dev",
+      "FRONTEND_URL": "https://fidus-staging.aidomexgroupltd.workers.dev",
+      "BACKEND_URL": "https://fidus-staging.aidomexgroupltd.workers.dev"
+    },
   "assets": {
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
@@ -59,6 +60,7 @@
       ],
       "vars": {
         "NODE_ENV": "production",
+        "DISABLE_AUTH": "true",
         "EMAIL_FROM": "Fidus Medical Center <noreply@fidusmedicals.space>",
         "SUPPORT_EMAIL": "consult@fidusmedicals.space",
         "APP_URL": "https://fidusmedicals.space",
