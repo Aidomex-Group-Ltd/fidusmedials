@@ -26,6 +26,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Modal } from '../../components/common/Modal';
 import { Badge, StatusBadge, humanizeStatus } from '../../components/common/Badge';
+import { AccommodationSettings } from './AccommodationSettings';
+import { CatalogueAdmin } from './CatalogueAdmin';
 
 // Roles accepted by the Worker. Administrator roles are only offered to a
 // signed-in System Administrator; the backend enforces the same rule.
@@ -1211,6 +1213,8 @@ export const SystemAdminPortal = ({ activeTab, setActiveTab }) => {
   const { user } = useAuth();
   if (activeTab === 'admin-staff') return <StaffManagement user={user} />;
   if (activeTab === 'admin-invitations') return <InvitationManagement user={user} />;
+  if (activeTab === 'admin-accommodation') return <AccommodationSettings />;
+  if (activeTab === 'admin-pricing') return <CatalogueAdmin />;
   if (activeTab === 'admin-audit' || activeTab === 'admin-security') return <AuditSecurity />;
   return <DashboardSummary setActiveTab={setActiveTab} />;
 };

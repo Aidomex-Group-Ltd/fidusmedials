@@ -5,6 +5,7 @@ import { dashboardService, workflowService } from '../../services/api';
 import { StatCard } from '../../components/common/StatCard';
 import { Modal } from '../../components/common/Modal';
 import { QueueState, PatientPicker, useAsync, useQueue } from '../../components/staff/StaffWorkflow';
+import { CatalogueSelect, priceLabel } from '../../components/common/CatalogueSelect';
 import { BarChart3, Receipt, CreditCard, PiggyBank, TrendingUp, Clock } from 'lucide-react';
 
 const TABS = [
@@ -28,7 +29,8 @@ export const FinancePortal = ({ subTab = 'dashboard', setSubTab }) => {
 
   const [isInvoiceOpen, setIsInvoiceOpen] = useState(false);
   const [patient, setPatient] = useState(null);
-  const [invoiceLines, setInvoiceLines] = useState([{ description: '', quantity: 1, unit_price: 0 }]);
+  const emptyLine = () => ({ catalogueId: '', description: '', code: '', unit: '', currency: 'UGX', quantity: 1, unit_price: 0, manual: false });
+  const [invoiceLines, setInvoiceLines] = useState([emptyLine()]);
   const [service, setService] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -43,7 +45,7 @@ export const FinancePortal = ({ subTab = 'dashboard', setSubTab }) => {
   const resetInvoice = () => {
     setPatient(null);
     setService('');
-    setInvoiceLines([{ description: '', quantity: 1, unit_price: 0 }]);
+    setInvoiceLines([emptyLine()]);
   };
 
   const createInvoice = async (event) => {
@@ -53,10 +55,19 @@ export const FinancePortal = ({ subTab = 'dashboard', setSubTab }) => {
       return;
     }
     const items = invoiceLines
-      .filter((line) => line.description.trim() && Number(line.unit_price) > 0)
-      .map((line) => ({ ...line, quantity: Number(line.quantity) || 1, unit_price: Number(line.unit_price) }));
+      .filter((line) => line.catalogueId || (line.description.trim() && Number(line.unit_price) > 0))
+      .map((line) =>
+        line.catalogueId
+          ? { catalogueId: line.catalogueId, quantity: Number(line.quantity) || 1 }
+          : {
+              description: line.description.trim(),
+              quantity: Number(line.quantity) || 1,
+              unit_price: Number(line.unit_price),
+              currency: line.currency || 'UGX',
+            },
+      );
     if (!items.length) {
-      toast.warning('Add at least one billable line with an amount.');
+      toast.warning('Add at least one catalogue item or manual billable line.');
       return;
     }
     try {
@@ -329,39 +340,113 @@ export const FinancePortal = ({ subTab = 'dashboard', setSubTab }) => {
               Service summary
               <input className="form-control" value={service} onChange={(event) => setService(event.target.value)} placeholder="Consultation and laboratory" />
             </label>
-            <div style={{ marginTop: '0.75rem' }}>
+            <div style={{ marginTop: '0.75rem', display: 'grid', gap: '0.6rem' }}>
               {invoiceLines.map((line, index) => (
-                <div key={index} style={{ display: 'grid', gridTemplateColumns: '2fr 0.6fr 1fr', gap: '0.4rem', marginBottom: '0.4rem' }}>
-                  <input
-                    className="form-control"
-                    placeholder="Description"
-                    value={line.description}
-                    onChange={(event) => setInvoiceLines((prev) => prev.map((l, i) => (i === index ? { ...l, description: event.target.value } : l)))}
-                  />
-                  <input
-                    className="form-control"
-                    type="number"
-                    min="1"
-                    value={line.quantity}
-                    onChange={(event) => setInvoiceLines((prev) => prev.map((l, i) => (i === index ? { ...l, quantity: event.target.value } : l)))}
-                  />
-                  <input
-                    className="form-control"
-                    type="number"
-                    min="0"
-                    placeholder="Unit price"
-                    value={line.unit_price}
-                    onChange={(event) => setInvoiceLines((prev) => prev.map((l, i) => (i === index ? { ...l, unit_price: event.target.value } : l)))}
-                  />
+                <div key={index} style={{ border: '1px solid var(--slate-200)', borderRadius: 10, padding: '0.6rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--slate-500)', textTransform: 'uppercase' }}>
+                      {line.manual ? 'Manual charge' : 'Catalogue item'}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ fontSize: '0.7rem', padding: '0.2rem 0.5rem' }}
+                      onClick={() =>
+                        setInvoiceLines((prev) =>
+                          prev.map((l, i) =>
+                            i === index
+                              ? line.manual
+                                ? { ...emptyLine(), quantity: l.quantity }
+                                : { ...emptyLine(), manual: true, quantity: l.quantity }
+                              : l,
+                          ),
+                        )
+                      }
+                    >
+                      {line.manual ? 'Use catalogue' : 'Enter manually'}
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 0.55fr 1fr', gap: '0.4rem', alignItems: 'start' }}>
+                    {line.manual ? (
+                      <input
+                        className="form-control"
+                        placeholder="Description"
+                        value={line.description}
+                        onChange={(event) => setInvoiceLines((prev) => prev.map((l, i) => (i === index ? { ...l, description: event.target.value } : l)))}
+                      />
+                    ) : (
+                      <CatalogueSelect
+                        value={line.catalogueId}
+                        showFilters
+                        placeholder="Search the master price list"
+                        onChange={(id, item) =>
+                          setInvoiceLines((prev) =>
+                            prev.map((l, i) =>
+                              i === index
+                                ? {
+                                    ...l,
+                                    catalogueId: id || '',
+                                    description: item?.name || '',
+                                    code: item?.code || '',
+                                    unit: item?.unit || '',
+                                    currency: item?.currency || 'UGX',
+                                    unit_price: item?.unitPrice ?? 0,
+                                  }
+                                : l,
+                            ),
+                          )
+                        }
+                        onSelectItem={(item) => {
+                          if (item) setService((prev) => prev || item.categoryName);
+                        }}
+                      />
+                    )}
+                    <input
+                      className="form-control"
+                      type="number"
+                      min="1"
+                      value={line.quantity}
+                      onChange={(event) => setInvoiceLines((prev) => prev.map((l, i) => (i === index ? { ...l, quantity: event.target.value } : l)))}
+                    />
+                    {line.manual ? (
+                      <input
+                        className="form-control"
+                        type="number"
+                        min="0"
+                        placeholder="Unit price"
+                        value={line.unit_price}
+                        onChange={(event) => setInvoiceLines((prev) => prev.map((l, i) => (i === index ? { ...l, unit_price: event.target.value } : l)))}
+                      />
+                    ) : (
+                      <div className="form-control" style={{ display: 'flex', alignItems: 'center', background: 'var(--slate-50)', color: 'var(--slate-700)', fontWeight: 700 }}>
+                        {line.catalogueId ? priceLabel({ unitPrice: line.unit_price, priceMin: line.unit_price, priceMax: line.unit_price, currency: line.currency }) : 'Select an item'}
+                      </div>
+                    )}
+                  </div>
+                  {line.catalogueId && !line.manual && (
+                    <div style={{ marginTop: '0.35rem', fontSize: '0.72rem', color: 'var(--slate-500)' }}>
+                      {line.code} • {line.unit || 'Unit'} • Price is resolved and snapshotted by the server.
+                    </div>
+                  )}
                 </div>
               ))}
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setInvoiceLines((prev) => [...prev, { description: '', quantity: 1, unit_price: 0 }])}
-              >
-                Add line
-              </button>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setInvoiceLines((prev) => [...prev, emptyLine()])}
+                >
+                  Add catalogue line
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setInvoiceLines((prev) => [...prev, { ...emptyLine(), manual: true }])}
+                >
+                  Add manual line
+                </button>
+              </div>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '1rem' }}>
               <button type="button" className="btn btn-secondary" onClick={() => setIsInvoiceOpen(false)}>

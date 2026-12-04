@@ -8,6 +8,7 @@
 import * as auth from './auth';
 import { resolvePatient } from './workflows';
 import { recordActivity } from './patient_records';
+import * as accommodation from './accommodation';
 
 type Ctx = ExecutionContext;
 
@@ -48,6 +49,19 @@ function mapBed(row: any) {
     status: row.status,
     admittedAt: row.admitted_at,
     notes: row.notes,
+    accommodation: row.package_name
+      ? {
+          packageId: row.package_id,
+          packageCode: row.package_code,
+          packageName: row.package_name,
+          nightlyRate: Number(row.package_nightly_rate || 0),
+          currency: row.package_currency || row.currency || 'UGX',
+          expectedDischargeAt: row.expected_discharge_at || null,
+          nights: row.package_nights == null ? null : Number(row.package_nights),
+          total: row.accommodation_total == null ? null : Number(row.accommodation_total),
+          invoiceId: row.invoice_id || null,
+        }
+      : null,
     patient: row.current_patient_user_id
       ? {
           id: row.current_patient_user_id,
@@ -73,11 +87,21 @@ export async function listBeds(ctx: Ctx, token: string | null, url: string | nul
       `SELECT b.*,
               u.name AS patient_name, u.phone AS patient_phone,
               p.patient_number,
-              c.name AS clinician_name
+              c.name AS clinician_name,
+              aa.package_id, aa.package_code, aa.package_name,
+              aa.nightly_rate AS package_nightly_rate, aa.currency AS package_currency,
+              aa.expected_discharge_at, aa.nights AS package_nights,
+              aa.accommodation_total, aa.invoice_id
          FROM beds b
          LEFT JOIN users u ON u.id = b.current_patient_user_id
          LEFT JOIN patient_profiles p ON p.user_id = b.current_patient_user_id
          LEFT JOIN users c ON c.id = b.attending_clinician_user_id
+         LEFT JOIN bed_admissions ba ON ba.id = (
+           SELECT id FROM bed_admissions
+            WHERE bed_id = b.id AND discharged_at IS NULL
+            ORDER BY admitted_at DESC LIMIT 1
+         )
+         LEFT JOIN admission_accommodations aa ON aa.admission_id = ba.id
         WHERE (? = '' OR b.ward_type = ?)
         ORDER BY b.ward_type, b.bed_number`,
     )
@@ -154,6 +178,15 @@ export async function allocateBed(ctx: Ctx, token: string | null, body: any, ip?
   const notes = String(body?.notes || '').slice(0, 1000) || null;
   const admissionId = uid('adm_');
 
+  const packageRef = String(body?.packageId || body?.package_id || body?.packageCode || '').trim();
+  if (packageRef) {
+    const pkg = await db
+      .prepare(`SELECT id FROM accommodation_packages WHERE active = 1 AND (id = ? OR code = ?)`)
+      .bind(packageRef, packageRef.toUpperCase())
+      .first<any>();
+    if (!pkg) return err('Selected accommodation package is not available.');
+  }
+
   const update = await db
     .prepare(
       `UPDATE beds
@@ -179,6 +212,27 @@ export async function allocateBed(ctx: Ctx, token: string | null, body: any, ip?
     .bind(admissionId, bedId, patient.id, clinicianId, a.user.sub, notes)
     .run();
 
+  let accommodationRow = null;
+  try {
+    accommodationRow = await accommodation.attachAdmissionAccommodation(ctx, admissionId, bed, body, ip);
+  } catch (e: any) {
+    // Undo the partial admission so the bed does not stay occupied without the
+    // package the clerk selected.
+    await db.prepare(`DELETE FROM bed_admissions WHERE id = ?`).bind(admissionId).run().catch(() => {});
+    await db
+      .prepare(
+        `UPDATE beds
+            SET status = 'available', current_patient_user_id = NULL,
+                attending_clinician_user_id = NULL, admitted_at = NULL, notes = NULL,
+                updated_at = datetime('now')
+          WHERE id = ?`,
+      )
+      .bind(bedId)
+      .run()
+      .catch(() => {});
+    return err(e?.message || 'Could not attach the accommodation package.');
+  }
+
   await recordActivity(
     patient.id,
     'patient.admission',
@@ -196,17 +250,27 @@ export async function allocateBed(ctx: Ctx, token: string | null, body: any, ip?
 
   const row = await db
     .prepare(
-      `SELECT b.*, u.name AS patient_name, u.phone AS patient_phone, p.patient_number, c.name AS clinician_name
+      `SELECT b.*, u.name AS patient_name, u.phone AS patient_phone, p.patient_number, c.name AS clinician_name,
+              aa.package_id, aa.package_code, aa.package_name,
+              aa.nightly_rate AS package_nightly_rate, aa.currency AS package_currency,
+              aa.expected_discharge_at, aa.nights AS package_nights,
+              aa.accommodation_total, aa.invoice_id
          FROM beds b
          LEFT JOIN users u ON u.id = b.current_patient_user_id
          LEFT JOIN patient_profiles p ON p.user_id = b.current_patient_user_id
          LEFT JOIN users c ON c.id = b.attending_clinician_user_id
+         LEFT JOIN bed_admissions ba ON ba.id = (
+           SELECT id FROM bed_admissions
+            WHERE bed_id = b.id AND discharged_at IS NULL
+            ORDER BY admitted_at DESC LIMIT 1
+         )
+         LEFT JOIN admission_accommodations aa ON aa.admission_id = ba.id
         WHERE b.id = ?`,
     )
     .bind(bedId)
     .first<any>();
 
-  return ok({ bed: mapBed(row), admissionId }, 201);
+  return ok({ bed: mapBed(row), admissionId, accommodation: accommodationRow }, 201);
 }
 
 /** Release a bed and close the open admission row. */
@@ -223,6 +287,22 @@ export async function dischargeBed(ctx: Ctx, token: string | null, body: any, ip
   if (bed.status !== 'occupied') return err('That bed is not currently occupied.', 409);
 
   const notes = String(body?.notes || body?.dischargeNotes || '').slice(0, 1000) || null;
+
+  // Finalise accommodation billing before releasing the bed. If invoicing
+  // fails, the bed is kept occupied so the stay can be reconciled and retried
+  // rather than discharging without a charge.
+  let charge = null;
+  try {
+    charge = await accommodation.finalizeAdmissionAccommodation(ctx, {
+      bed,
+      actor: a.user,
+      dischargedAt: body?.dischargedAt || body?.discharged_at,
+      notes,
+      ip,
+    });
+  } catch (e: any) {
+    return err(e?.message || 'Could not finalize accommodation billing. The bed was not released.', 500);
+  }
 
   const update = await db
     .prepare(
@@ -270,5 +350,5 @@ export async function dischargeBed(ctx: Ctx, token: string | null, body: any, ip
     notes,
   }, ip);
 
-  return ok({ bedId, status: 'available' });
+  return ok({ bedId, status: 'available', charge });
 }

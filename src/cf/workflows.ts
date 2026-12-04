@@ -13,6 +13,9 @@
 import * as auth from './auth';
 import * as wf from './workflow_events';
 import * as records from './patient_records';
+import * as catalogue from './catalogue';
+import { buildInvoiceLine } from './catalogue_core';
+import { computeInvoiceTotals, guardRecordPayment, guardReversePayment, guardVerifyPayment } from './billing_rules';
 
 type Ctx = ExecutionContext;
 
@@ -73,6 +76,16 @@ async function requirePatientRef(input: any) {
 
 function actorName(actor: any) {
   return actor?.email || actor?.name || 'Care team';
+}
+
+function actorOf(user: any) {
+  return { id: user?.sub ?? null, email: user?.email ?? null, role: user?.role ?? null };
+}
+
+// Auditing must never block a clinical write; auth.audit already swallows its
+// own failures, but keeping this wrapper makes the intent explicit.
+function auditEvent(ctx: Ctx, user: any, event: string, targetId: string, targetType: string, details: any, ip?: string) {
+  return auth.audit(ctx, event, actorOf(user), targetId, targetType, details, ip);
 }
 
 // ---------------------------------------------------------------------------
@@ -173,6 +186,14 @@ export async function createAppointment(ctx: Ctx, token: string | null, body: an
     );
   } catch {}
 
+  await auditEvent(ctx, a.user, 'appointment_created', id, 'appointment', {
+    reference,
+    status,
+    department,
+    scheduledAt,
+    patientUserId: patient.id,
+  }, ip);
+
   return ok({ id, reference, status, patient: { id: patient.id, name: patient.name } }, 201);
 }
 
@@ -241,6 +262,13 @@ export async function updateAppointmentStatus(ctx: Ctx, token: string | null, bo
     },
     ip,
   );
+
+  await auditEvent(ctx, a.user, 'appointment_status_changed', id, 'appointment', {
+    previousStatus: appt.status,
+    status: next,
+    scheduledAt,
+    reason: body?.reason || null,
+  }, ip);
 
   return ok({ id, status: next, scheduledAt });
 }
@@ -312,6 +340,13 @@ export async function createConsultation(ctx: Ctx, token: string | null, body: a
     );
   } catch {}
 
+  await auditEvent(ctx, a.user, 'consultation_created', id, 'consultation', {
+    appointmentId: body?.appointmentId || null,
+    patientUserId: patient.id,
+    diagnosis: String(body?.diagnosis || '').slice(0, 200) || null,
+    followUpRequired: Boolean(body?.followUpRequired),
+  }, ip);
+
   return ok({ id, status: 'completed' }, 201);
 }
 
@@ -326,12 +361,32 @@ export async function createPrescription(ctx: Ctx, token: string | null, body: a
   if ('error' in resolved) return resolved.error;
   const { patient } = resolved;
 
-  const medication = String(body?.medication || body?.drug || '').trim();
+  const db = DB();
+  const facility = await catalogue.getFacilityForRequest(db, body?.facilityId || body?.facility_id);
+  const facilityId = facility?.id || 'fac_default';
+  const facilityName = String(body?.facility || facility?.name || 'Fidus Medical Center').slice(0, 200);
+
+  let medication = String(body?.medication || body?.drug || '').trim();
+  let catalogueLine: any = null;
+  const catalogueId = String(body?.catalogueId ?? body?.catalogue_id ?? '').trim();
+  if (catalogueId) {
+    const resolution = await catalogue.resolveSelections(
+      db,
+      [{ catalogueId, quantity: body?.quantity || 1 }],
+      facilityId,
+      true,
+    );
+    if (resolution.errors.length) {
+      return { status: 422, json: { success: false, message: resolution.errors[0], errors: resolution.errors } };
+    }
+    catalogueLine = resolution.lines[0];
+    medication = catalogueLine.description;
+  }
   if (!medication) return err('Medication name is required.');
 
   const id = uid('rx_');
   const reference = ref('RX');
-  await DB()
+  await db
     .prepare(
       `INSERT INTO prescriptions
          (id, reference, patient_user_id, patient_ref, consultation_id, clinician_user_id, clinician_name, facility,
@@ -347,7 +402,7 @@ export async function createPrescription(ctx: Ctx, token: string | null, body: a
       body?.consultationId || null,
       a.user.sub,
       body?.clinicianName || a.user.email,
-      body?.facility || 'Fidus Medical Center',
+      facilityName,
       String(body?.department || 'Pharmacy'),
       medication.slice(0, 200),
       String(body?.strength || '').slice(0, 60) || null,
@@ -355,12 +410,16 @@ export async function createPrescription(ctx: Ctx, token: string | null, body: a
       String(body?.route || '').slice(0, 60) || null,
       String(body?.frequency || '').slice(0, 120) || null,
       String(body?.duration || '').slice(0, 120) || null,
-      String(body?.quantity || '').slice(0, 60) || null,
+      String(body?.quantity || catalogueLine?.unit || '').slice(0, 60) || null,
       String(body?.instructions || '').slice(0, 1000) || null,
       Number(body?.refillsAllowed || 0) || 0,
       a.user.sub,
     )
     .run();
+
+  if (catalogueLine) {
+    await catalogue.recordPrescriptionCatalogue(ctx, id, catalogueLine, facilityId);
+  }
 
   await records.notifyPatient(
     ctx,
@@ -380,11 +439,26 @@ export async function createPrescription(ctx: Ctx, token: string | null, body: a
     await wf.emitPrescriptionCreated(ctx, a.user, { id, reference, patientRef: patient.patient_number, patientName: patient.name }, ip);
   } catch {}
 
-  return ok({ id, reference, status: 'issued' }, 201);
+  await auditEvent(ctx, a.user, 'prescription_created', id, 'prescription', {
+    reference,
+    patientUserId: patient.id,
+    medication,
+    catalogueId: catalogueLine?.catalogueId || null,
+    quantity: body?.quantity || null,
+  }, ip);
+
+  return ok({
+    id,
+    reference,
+    status: 'issued',
+    catalogue: catalogueLine
+      ? { id: catalogueLine.catalogueId, code: catalogueLine.code, unitPrice: catalogueLine.unit_price, currency: catalogueLine.currency }
+      : null,
+  }, 201);
 }
 
 export async function dispensePrescription(ctx: Ctx, token: string | null, body: any, ip?: string) {
-  const a = await requireStaff(ctx, token, ip, ['Pharmacy Staff']);
+  const a = await requireStaff(ctx, token, ip, ['Pharmacy Staff', 'Pharmacist']);
   if (!a.ok) return a;
   const id = String(body?.id || '');
   const status = String(body?.status || 'dispensed');
@@ -422,6 +496,12 @@ export async function dispensePrescription(ctx: Ctx, token: string | null, body:
     ip,
   );
 
+  await auditEvent(ctx, a.user, 'prescription_dispensed', id, 'prescription', {
+    previousStatus: rx.status,
+    status,
+    note: body?.note || null,
+  }, ip);
+
   return ok({ id, status });
 }
 
@@ -430,20 +510,52 @@ export async function dispensePrescription(ctx: Ctx, token: string | null, body:
 // ---------------------------------------------------------------------------
 
 export async function createLabRequest(ctx: Ctx, token: string | null, body: any, ip?: string) {
-  const a = await requireStaff(ctx, token, ip, ['Doctor', 'Clinician', 'Nurse', 'Midwife', 'Laboratory Staff']);
+  const a = await requireStaff(ctx, token, ip, ['Doctor', 'Clinician', 'Nurse', 'Midwife', 'Laboratory Staff', 'Laboratory Personnel', 'Medical Director']);
   if (!a.ok) return a;
   const resolved = await requirePatientRef(body);
   if ('error' in resolved) return resolved.error;
   const { patient } = resolved;
 
-  const tests: string[] = Array.isArray(body?.tests) && body.tests.length
-    ? body.tests
-    : [String(body?.testName || body?.test || '').trim()].filter(Boolean);
-  if (!tests.length) return err('At least one laboratory test is required.');
-
   const db = DB();
+  const facility = await catalogue.getFacilityForRequest(db, body?.facilityId || body?.facility_id);
+  const facilityId = facility?.id || 'fac_default';
+  const facilityName = String(body?.facility || facility?.name || 'Fidus Medical Center').slice(0, 200);
+
+  const rawTests = Array.isArray(body?.tests) && body.tests.length
+    ? body.tests
+    : [body?.testName || body?.test || ''].filter((value: any) => String(value).trim());
+  if (!rawTests.length) return err('At least one laboratory test is required.');
+
+  const testInputs = rawTests.slice(0, 20).map((test: any) => {
+    if (test && typeof test === 'object') {
+      return {
+        catalogueId: String(test.catalogueId ?? test.catalogue_id ?? '').trim(),
+        name: String(test.name || test.description || test.label || test.test || '').trim(),
+        line: null as any,
+      };
+    }
+    return { catalogueId: '', name: String(test).trim(), line: null as any };
+  });
+  const catalogueTests = testInputs.filter((test) => test.catalogueId);
+  if (catalogueTests.length) {
+    const resolution = await catalogue.resolveSelections(
+      db,
+      catalogueTests.map((test) => ({ catalogueId: test.catalogueId, quantity: 1 })),
+      facilityId,
+      true,
+    );
+    if (resolution.errors.length) {
+      return { status: 422, json: { success: false, message: resolution.errors[0], errors: resolution.errors } };
+    }
+    resolution.lines.forEach((line: any, index: number) => {
+      catalogueTests[index].line = line;
+    });
+  }
+
   const created: any[] = [];
-  for (const test of tests.slice(0, 20)) {
+  for (const test of testInputs) {
+    const testName = String(test.line?.description || test.name || '').trim();
+    if (!testName) continue;
     const id = uid('lab_');
     const reference = ref('LAB');
     await db
@@ -458,15 +570,26 @@ export async function createLabRequest(ctx: Ctx, token: string | null, body: any
         reference,
         patient.id,
         patient.patient_number || null,
-        String(test).slice(0, 200),
+        testName.slice(0, 200),
         body?.panel || null,
         body?.requestingClinician || a.user.email,
         a.user.sub,
-        body?.facility || 'Fidus Medical Center',
+        facilityName,
       )
       .run();
-    created.push({ id, reference, test });
+    if (test.line) {
+      await catalogue.recordLabCatalogue(ctx, id, test.line, facilityId);
+    }
+    created.push({
+      id,
+      reference,
+      test: testName,
+      catalogue: test.line
+        ? { id: test.line.catalogueId, code: test.line.code, unitPrice: test.line.unit_price, currency: test.line.currency }
+        : null,
+    });
   }
+  if (!created.length) return err('At least one laboratory test is required.');
 
   await records.notifyPatient(
     ctx,
@@ -491,11 +614,17 @@ export async function createLabRequest(ctx: Ctx, token: string | null, body: any
     );
   } catch {}
 
+  await auditEvent(ctx, a.user, 'lab_request_created', created[0].id, 'lab_report', {
+    patientUserId: patient.id,
+    tests: created.map((item) => item.test),
+    itemCount: created.length,
+  }, ip);
+
   return ok({ items: created }, 201);
 }
 
 export async function updateLabStatus(ctx: Ctx, token: string | null, body: any, ip?: string) {
-  const a = await requireStaff(ctx, token, ip, ['Laboratory Staff', 'Doctor', 'Clinician']);
+  const a = await requireStaff(ctx, token, ip, ['Laboratory Staff', 'Laboratory Personnel', 'Doctor', 'Clinician', 'Medical Director']);
   if (!a.ok) return a;
   const id = String(body?.id || '');
   const status = String(body?.status || '');
@@ -533,11 +662,16 @@ export async function updateLabStatus(ctx: Ctx, token: string | null, body: any,
     ip,
   );
 
+  await auditEvent(ctx, a.user, 'lab_status_changed', id, 'lab_report', {
+    previousStatus: report.status,
+    status,
+  }, ip);
+
   return ok({ id, status });
 }
 
 export async function completeLabResult(ctx: Ctx, token: string | null, body: any, ip?: string) {
-  const a = await requireStaff(ctx, token, ip, ['Laboratory Staff']);
+  const a = await requireStaff(ctx, token, ip, ['Laboratory Staff', 'Laboratory Personnel', 'Medical Director']);
   if (!a.ok) return a;
 
   const db = DB();
@@ -574,13 +708,22 @@ export async function completeLabResult(ctx: Ctx, token: string | null, body: an
     report = await db.prepare(`SELECT * FROM lab_reports WHERE id = ?`).bind(newId).first<any>();
   }
 
-  if (body?.critical) {
+  const critical =
+    body?.critical === true ||
+    results.some((result: any) => {
+      if (!result) return false;
+      if (result.critical === true || result.isCritical === true) return true;
+      return ['critical', 'panic'].includes(String(result.flag || result.severity || '').toLowerCase());
+    });
+
+  if (critical) {
     return finishLab(ctx, a, report, {
       status: 'awaiting_verification',
-      results: [],
-      comments: 'Critical result — requires clinician acknowledgement before release.',
+      results,
+      comments: body?.comments || 'Critical result — requires clinician acknowledgement before release.',
       ip,
       release: false,
+      critical: true,
     });
   }
 
@@ -590,6 +733,7 @@ export async function completeLabResult(ctx: Ctx, token: string | null, body: an
     comments: body?.comments || null,
     ip,
     release,
+    critical: false,
   });
 }
 
@@ -597,7 +741,7 @@ async function finishLab(
   ctx: Ctx,
   actor: any,
   report: any,
-  opts: { status: string; results: any[]; comments: string | null; ip?: string; release: boolean },
+  opts: { status: string; results: any[]; comments: string | null; ip?: string; release: boolean; critical?: boolean },
 ) {
   const db = DB();
   await db
@@ -630,7 +774,7 @@ async function finishLab(
       relatedType: 'lab_report',
       relatedId: report.id,
       actorName: actorName(actor.user),
-      priority: 'normal',
+      priority: opts.critical ? 'urgent' : 'normal',
     },
     opts.ip,
   );
@@ -644,13 +788,20 @@ async function finishLab(
         reference: report.reference,
         patientRef: report.patient_ref,
         patientName: report.patient_ref,
-        critical: false,
+        critical: Boolean(opts.critical),
       },
       opts.ip,
     );
   } catch {}
 
-  return ok({ id: report.id, status: opts.status, released: opts.release }, 201);
+  await auditEvent(ctx, actor.user, opts.critical ? 'lab_critical_result' : 'lab_result_completed', report.id, 'lab_report', {
+    status: opts.status,
+    released: opts.release,
+    critical: Boolean(opts.critical),
+    resultCount: opts.results.length,
+  }, opts.ip);
+
+  return ok({ id: report.id, status: opts.status, released: opts.release, critical: Boolean(opts.critical) }, 201);
 }
 
 // ---------------------------------------------------------------------------
@@ -658,18 +809,38 @@ async function finishLab(
 // ---------------------------------------------------------------------------
 
 export async function createRadiologyRequest(ctx: Ctx, token: string | null, body: any, ip?: string) {
-  const a = await requireStaff(ctx, token, ip, ['Doctor', 'Clinician', 'Nurse', 'Midwife', 'Radiology Staff']);
+  const a = await requireStaff(ctx, token, ip, ['Doctor', 'Clinician', 'Nurse', 'Midwife', 'Radiology Staff', 'Medical Director']);
   if (!a.ok) return a;
   const resolved = await requirePatientRef(body);
   if ('error' in resolved) return resolved.error;
   const { patient } = resolved;
 
-  const examName = String(body?.examName || body?.exam || '').trim();
+  const db = DB();
+  const facility = await catalogue.getFacilityForRequest(db, body?.facilityId || body?.facility_id);
+  const facilityId = facility?.id || 'fac_default';
+  const facilityName = String(body?.facility || facility?.name || 'Fidus Medical Center').slice(0, 200);
+
+  let examName = String(body?.examName || body?.exam || '').trim();
+  let catalogueLine: any = null;
+  const catalogueId = String(body?.catalogueId ?? body?.catalogue_id ?? '').trim();
+  if (catalogueId) {
+    const resolution = await catalogue.resolveSelections(
+      db,
+      [{ catalogueId, quantity: 1 }],
+      facilityId,
+      true,
+    );
+    if (resolution.errors.length) {
+      return { status: 422, json: { success: false, message: resolution.errors[0], errors: resolution.errors } };
+    }
+    catalogueLine = resolution.lines[0];
+    examName = catalogueLine.description;
+  }
   if (!examName) return err('Examination name is required.');
 
   const id = uid('img_');
   const reference = ref('IMG');
-  await DB()
+  await db
     .prepare(
       `INSERT INTO imaging_reports
          (id, reference, patient_user_id, patient_ref, modality, exam_name, requesting_clinician, requested_by,
@@ -686,9 +857,13 @@ export async function createRadiologyRequest(ctx: Ctx, token: string | null, bod
       body?.requestingClinician || a.user.email,
       a.user.sub,
       normalizeWhen(body?.scheduledAt || body?.date, body?.time),
-      body?.facility || 'Fidus Medical Center',
+      facilityName,
     )
     .run();
+
+  if (catalogueLine) {
+    await catalogue.recordImagingCatalogue(ctx, id, catalogueLine, facilityId);
+  }
 
   await records.notifyPatient(
     ctx,
@@ -713,11 +888,26 @@ export async function createRadiologyRequest(ctx: Ctx, token: string | null, bod
     );
   } catch {}
 
-  return ok({ id, reference, status: 'requested' }, 201);
+  await auditEvent(ctx, a.user, 'imaging_request_created', id, 'imaging_report', {
+    reference,
+    patientUserId: patient.id,
+    examName,
+    modality: body?.modality || null,
+    catalogueId: catalogueLine?.catalogueId || null,
+  }, ip);
+
+  return ok({
+    id,
+    reference,
+    status: 'requested',
+    catalogue: catalogueLine
+      ? { id: catalogueLine.catalogueId, code: catalogueLine.code, unitPrice: catalogueLine.unit_price, currency: catalogueLine.currency }
+      : null,
+  }, 201);
 }
 
 export async function updateImagingStatus(ctx: Ctx, token: string | null, body: any, ip?: string) {
-  const a = await requireStaff(ctx, token, ip, ['Radiology Staff', 'Doctor', 'Clinician']);
+  const a = await requireStaff(ctx, token, ip, ['Radiology Staff', 'Doctor', 'Clinician', 'Medical Director']);
   if (!a.ok) return a;
   const id = String(body?.id || '');
   const status = String(body?.status || '');
@@ -757,11 +947,17 @@ export async function updateImagingStatus(ctx: Ctx, token: string | null, body: 
     ip,
   );
 
+  await auditEvent(ctx, a.user, 'imaging_status_changed', id, 'imaging_report', {
+    previousStatus: report.status,
+    status,
+    scheduledAt: body?.scheduledAt || body?.date || null,
+  }, ip);
+
   return ok({ id, status });
 }
 
 export async function completeRadiologyReport(ctx: Ctx, token: string | null, body: any, ip?: string) {
-  const a = await requireStaff(ctx, token, ip, ['Radiology Staff']);
+  const a = await requireStaff(ctx, token, ip, ['Radiology Staff', 'Medical Director']);
   if (!a.ok) return a;
 
   const db = DB();
@@ -843,6 +1039,12 @@ export async function completeRadiologyReport(ctx: Ctx, token: string | null, bo
     );
   } catch {}
 
+  await auditEvent(ctx, a.user, release ? 'imaging_report_released' : 'imaging_report_verified', report.id, 'imaging_report', {
+    status,
+    released: release,
+    radiologist: body?.radiologist || a.user.email,
+  }, ip);
+
   return ok({ id: report.id, status, released: release }, 201);
 }
 
@@ -857,25 +1059,52 @@ export async function createInvoice(ctx: Ctx, token: string | null, body: any, i
   if ('error' in resolved) return resolved.error;
   const { patient } = resolved;
 
-  const rawItems = Array.isArray(body?.items) ? body.items : [];
-  const items = rawItems
-    .map((i: any) => ({
-      description: String(i?.description || i?.service || 'Service').slice(0, 200),
-      quantity: Number(i?.quantity || 1) || 1,
-      unit_price: Number(i?.unit_price ?? i?.unitPrice ?? 0) || 0,
-      amount: Number(i?.amount ?? (Number(i?.quantity || 1) || 1) * (Number(i?.unit_price ?? i?.unitPrice ?? 0) || 0)),
-    }))
-    .filter((i: any) => i.amount >= 0);
+  const db = DB();
+  const facility = await catalogue.getFacilityForRequest(db, body?.facilityId || body?.facility_id);
+  const facilityId = facility?.id || 'fac_default';
+  const facilityName = String(body?.facility || facility?.name || 'Fidus Medical Center').slice(0, 200);
 
-  const subtotal = items.reduce((s: number, i: any) => s + i.amount, 0) || Number(body?.total || 0);
-  if (!items.length && !subtotal) return err('An invoice needs at least one line item with an amount.');
-  const discount = Number(body?.discount || 0) || 0;
-  const tax = Number(body?.tax || 0) || 0;
-  const total = Math.max(subtotal - discount + tax, 0);
+  const rawItems = Array.isArray(body?.items) ? body.items : [];
+  const resolvedByIndex = new Map<number, any>();
+  const selections: any[] = [];
+  const selectionIndexes: number[] = [];
+
+  rawItems.forEach((line: any, index: number) => {
+    const catalogueId = String(line?.catalogueId ?? line?.catalogue_id ?? '').trim();
+    if (catalogueId) {
+      selections.push({ ...line, catalogueId });
+      selectionIndexes.push(index);
+    } else {
+      // Free-text/manual lines remain supported for non-catalogue charges, but
+      // catalogue-backed lines never trust a browser-supplied price.
+      resolvedByIndex.set(index, buildInvoiceLine(line, null, null, facilityId));
+    }
+  });
+
+  if (selections.length) {
+    const resolution = await catalogue.resolveSelections(db, selections, facilityId, true);
+    if (resolution.errors.length) {
+      return {
+        status: 422,
+        json: { success: false, message: 'Some catalogue selections are not billable.', errors: resolution.errors },
+      };
+    }
+    resolution.lines.forEach((line: any, index: number) => {
+      resolvedByIndex.set(selectionIndexes[index], line);
+    });
+  }
+
+  const items = rawItems.map((_: any, index: number) => resolvedByIndex.get(index)).filter(Boolean);
+  // The server owns the totals. A client-supplied `total` is never trusted and
+  // cannot stand in for line items.
+  const computed = computeInvoiceTotals(items, { discount: body?.discount, tax: body?.tax });
+  if (computed.error) return err(computed.error);
+  const { billable, subtotal, discount, tax, total } = computed;
+  const currency = String(body?.currency || billable[0]?.currency || 'UGX').toUpperCase().slice(0, 8);
 
   const id = uid('inv_');
   const number = 'INV-' + Date.now().toString(36).toUpperCase();
-  await DB()
+  await db
     .prepare(
       `INSERT INTO invoices
          (id, number, patient_user_id, patient_ref, appointment_id, facility, service, items_json,
@@ -888,18 +1117,20 @@ export async function createInvoice(ctx: Ctx, token: string | null, body: any, i
       patient.id,
       patient.patient_number || null,
       body?.appointmentId || null,
-      body?.facility || 'Fidus Medical Center',
+      facilityName,
       String(body?.service || 'Medical services').slice(0, 200),
-      JSON.stringify(items),
+      JSON.stringify(billable),
       subtotal,
       discount,
       tax,
       total,
-      body?.currency || 'UGX',
+      currency,
       normalizeWhen(body?.dueAt, null),
       a.user.sub,
     )
     .run();
+
+  await catalogue.recordInvoiceCatalogueLines(ctx, id, billable, facilityId);
 
   await records.notifyPatient(
     ctx,
@@ -907,7 +1138,7 @@ export async function createInvoice(ctx: Ctx, token: string | null, body: any, i
       type: 'patient.invoice.issued',
       patientUserId: patient.id,
       title: 'New invoice',
-      message: `${number} — ${body?.currency || 'UGX'} ${total.toLocaleString()}. Open invoices to view the itemised bill.`,
+      message: `${number} — ${currency} ${total.toLocaleString()}. Open invoices to view the itemised bill.`,
       relatedType: 'invoice',
       relatedId: id,
       actorName: actorName(a.user),
@@ -924,7 +1155,18 @@ export async function createInvoice(ctx: Ctx, token: string | null, body: any, i
     );
   } catch {}
 
-  return ok({ id, number, total, currency: body?.currency || 'UGX', status: 'issued' }, 201);
+  await auditEvent(ctx, a.user, 'invoice_issued', id, 'invoice', {
+    number,
+    patientUserId: patient.id,
+    subtotal,
+    discount,
+    tax,
+    total,
+    currency,
+    lineCount: billable.length,
+  }, ip);
+
+  return ok({ id, number, total, currency, status: 'issued', items: billable }, 201);
 }
 
 export async function recordPayment(ctx: Ctx, token: string | null, body: any, ip?: string) {
@@ -939,6 +1181,8 @@ export async function recordPayment(ctx: Ctx, token: string | null, body: any, i
   const db = DB();
   const invoice = await db.prepare(`SELECT * FROM invoices WHERE id = ?`).bind(invoiceId).first<any>();
   if (!invoice) return err('Invoice not found.', 404);
+  const guard = guardRecordPayment(invoice, amount);
+  if (guard.error) return err(guard.error, guard.status);
 
   const paymentId = uid('pay_');
   // Payments are recorded as unverified until the finance team confirms them.
@@ -960,6 +1204,13 @@ export async function recordPayment(ctx: Ctx, token: string | null, body: any, i
       String(body?.notes || '').slice(0, 500) || null,
     )
     .run();
+
+  await auditEvent(ctx, a.user, 'payment_recorded', paymentId, 'invoice_payment', {
+    invoiceId,
+    invoiceNumber: invoice.number,
+    amount,
+    method: String(body?.method || 'cash').slice(0, 60),
+  }, ip);
 
   return ok({ id: paymentId, status: 'recorded', requiresVerification: true }, 201);
 }
@@ -992,32 +1243,54 @@ export async function verifyPayment(ctx: Ctx, token: string | null, body: any, i
   const payment = await db.prepare(`SELECT * FROM invoice_payments WHERE id = ?`).bind(paymentId).first<any>();
   if (!payment) return err('Payment not found.', 404);
 
-  if (body?.status === 'failed' || body?.status === 'refunded') {
-    await db
-      .prepare(`UPDATE invoice_payments SET status = ? WHERE id = ?`)
-      .bind(body.status, paymentId)
-      .run();
-    return ok({ id: paymentId, status: body.status });
+  const nextStatus = String(body?.status || '').trim();
+
+  if (nextStatus === 'failed' || nextStatus === 'refunded') {
+    if (payment.status === nextStatus) return ok({ id: paymentId, status: nextStatus, duplicate: true });
+    const invoice = await db.prepare(`SELECT * FROM invoices WHERE id = ?`).bind(payment.invoice_id).first<any>();
+    if (!invoice) return err('Invoice not found.', 404);
+    const reversal = guardReversePayment(invoice, payment, nextStatus);
+    if (reversal.error) return err(reversal.error, reversal.status);
+
+    const statements: any[] = [
+      db.prepare(`UPDATE invoice_payments SET status = ? WHERE id = ?`).bind(nextStatus, paymentId),
+    ];
+    if (reversal.wasVerified) {
+      statements.push(
+        db
+          .prepare(`UPDATE invoices SET amount_paid = ?, status = ?, updated_at = datetime('now') WHERE id = ?`)
+          .bind(reversal.paid, reversal.status, invoice.id),
+      );
+    }
+    await db.batch(statements);
+
+    await auditEvent(ctx, a.user, 'payment_reversed', paymentId, 'invoice_payment', {
+      invoiceId: invoice.id,
+      invoiceNumber: invoice.number,
+      amount: Number(payment.amount || 0),
+      status: nextStatus,
+      previouslyVerified: reversal.wasVerified,
+      amountPaidAfter: reversal.paid,
+    }, ip);
+
+    return ok({ id: paymentId, status: nextStatus, invoice: { id: invoice.id, amount_paid: reversal.paid, status: reversal.status } });
   }
 
   if (payment.status === 'verified') return ok({ id: paymentId, status: 'verified', duplicate: true });
+  if (String(payment.status) !== 'recorded') {
+    return err(`A payment that is ${String(payment.status).replace(/_/g, ' ')} cannot be verified.`, 409);
+  }
 
   const invoice = await db.prepare(`SELECT * FROM invoices WHERE id = ?`).bind(payment.invoice_id).first<any>();
   if (!invoice) return err('Invoice not found.', 404);
+  const verification = guardVerifyPayment(invoice, payment);
+  if (verification.error) return err(verification.error, verification.status);
+  const { paid, status } = verification;
 
-  await db
-    .prepare(`UPDATE invoice_payments SET status = 'verified', verified_at = datetime('now') WHERE id = ?`)
-    .bind(paymentId)
-    .run();
-
-  const paid = Number(invoice.amount_paid || 0) + Number(payment.amount || 0);
-  const total = Number(invoice.total || 0);
-  const status = paid >= total - 0.001 ? 'paid' : paid > 0 ? 'partially_paid' : invoice.status;
-
-  await db
-    .prepare(`UPDATE invoices SET amount_paid = ?, status = ?, updated_at = datetime('now') WHERE id = ?`)
-    .bind(paid, status, invoice.id)
-    .run();
+  await db.batch([
+    db.prepare(`UPDATE invoice_payments SET status = 'verified', verified_at = datetime('now') WHERE id = ?`).bind(paymentId),
+    db.prepare(`UPDATE invoices SET amount_paid = ?, status = ?, updated_at = datetime('now') WHERE id = ?`).bind(paid, status, invoice.id),
+  ]);
 
   await records.notifyPatient(
     ctx,
@@ -1032,6 +1305,14 @@ export async function verifyPayment(ctx: Ctx, token: string | null, body: any, i
     },
     ip,
   );
+
+  await auditEvent(ctx, a.user, 'payment_verified', paymentId, 'invoice_payment', {
+    invoiceId: invoice.id,
+    invoiceNumber: invoice.number,
+    amount: Number(payment.amount || 0),
+    amountPaid: paid,
+    invoiceStatus: status,
+  }, ip);
 
   return ok({ id: paymentId, status: 'verified', invoice: { id: invoice.id, amount_paid: paid, status } });
 }
@@ -1111,13 +1392,25 @@ export async function listWorkflowItems(ctx: Ctx, token: string | null, type: st
     if (department && scope.hasDepartment) binds.push(department);
   }
 
+  const catalogueJoin =
+    type === 'prescription'
+      ? 'LEFT JOIN prescription_catalogue_links cl ON cl.prescription_id = t.id'
+      : type === 'lab_request' || type === 'lab_result'
+        ? 'LEFT JOIN lab_report_catalogue_links cl ON cl.lab_report_id = t.id'
+        : type === 'radiology_request' || type === 'radiology_report'
+          ? 'LEFT JOIN imaging_report_catalogue_links cl ON cl.imaging_report_id = t.id'
+          : '';
+
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const rowsRes = await DB()
     .prepare(
-      `SELECT t.*, u.name AS patient_name, u.email AS patient_email, p.patient_number AS patient_number
+      `SELECT t.*, u.name AS patient_name, u.email AS patient_email, p.patient_number AS patient_number,
+              cl.code AS catalogue_code, cl.name_snapshot AS catalogue_name,
+              cl.unit_price AS catalogue_unit_price, cl.currency AS catalogue_currency
          FROM ${table} t
          LEFT JOIN users u ON u.id = t.patient_user_id
          LEFT JOIN patient_profiles p ON p.user_id = t.patient_user_id
+         ${catalogueJoin}
          ${where}
         ORDER BY t.created_at DESC LIMIT 200`,
     )

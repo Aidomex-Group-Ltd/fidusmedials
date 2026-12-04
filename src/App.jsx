@@ -95,6 +95,8 @@ const ADMIN_TABS = [
   'dashboard',
   'admin-staff',
   'admin-invitations',
+  'admin-accommodation',
+  'admin-pricing',
   'admin-audit',
   'appointments',
   'patients',
@@ -297,8 +299,10 @@ const MainLayout = () => {
     return <AdminPortal activeTab={activeTab} setActiveTab={setActiveTab} />;
   };
 
-  // Fidus CMS v3: redirect dev/QA-only shadow-set to v3; production keeps castler auth.
-  const isShadowCms = import.meta.env.DEV;
+  // Dev-only shadow CMS is now opt-in. By default `vite` renders the real
+  // portals so local work exercises the same code that ships.
+  const isShadowCms =
+    import.meta.env.DEV && import.meta.env.VITE_USE_SHADOW_CMS === 'true';
   if (isShadowCms) {
     return <ClientApp />;
   }

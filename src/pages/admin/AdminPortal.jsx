@@ -14,7 +14,7 @@ import { MedicalFiles } from '../MedicalFiles';
  * (`/patients`, `/appointments`, `/beds`, `/upload/*`).
  */
 
-const ADMIN_TABS = ['admin-staff', 'admin-invitations', 'admin-audit', 'admin-security'];
+const ADMIN_TABS = ['admin-staff', 'admin-invitations', 'admin-accommodation', 'admin-pricing', 'admin-audit', 'admin-security'];
 
 const FACILITY_ADMIN_ROLES = ['System Administrator', 'Administrator', 'Facility Administrator'];
 

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { authService, staffService } from '../services/api';
+import { authService, configService, staffService } from '../services/api';
 
 const AuthContext = createContext(null);
 
@@ -71,15 +71,27 @@ export const AuthProvider = ({ children }) => {
         }
       }
 
-      // Auth bypass enabled for testing - auto-login as System Administrator
-      setUser({
-        id: 'fidus_admin_sync',
-        name: 'System Administrator',
-        email: 'consult@fidusmedicals.space',
-        role: 'System Administrator',
-        department: 'Administration',
-        status: 'active',
-      });
+      // Credential-free testing is a runtime decision made by the Worker env,
+      // never a build-time constant. Staging reports authDisabled=true;
+      // production reports false and therefore requires a real sign-in.
+      try {
+        const config = await configService.get();
+        if (config?.data?.authDisabled) {
+          setUser({
+            id: 'fidus_admin_sync',
+            name: 'System Administrator',
+            email: 'consult@fidusmedicals.space',
+            role: 'System Administrator',
+            department: 'Administration',
+            status: 'active',
+          });
+        } else {
+          setUser(null);
+        }
+      } catch (error) {
+        // Fail closed: if the runtime config cannot be read, require sign-in.
+        setUser(null);
+      }
       setLoading(false);
     };
 

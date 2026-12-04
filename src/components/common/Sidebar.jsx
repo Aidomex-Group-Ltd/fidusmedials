@@ -57,6 +57,8 @@ export const Sidebar = ({ activeTab, setActiveTab, isOpen = false, onClose }) =>
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'admin-staff', label: 'Staff Management', icon: Users },
     { id: 'admin-invitations', label: 'Invitations', icon: Mail },
+    { id: 'admin-accommodation', label: 'Accommodation & Rooms', icon: BedDouble },
+    { id: 'admin-pricing', label: 'Pricing Catalogue', icon: Receipt },
     { id: 'admin-audit', label: 'Audit & Security', icon: Shield },
     { id: 'appointments', label: 'Appointments', icon: CalendarCheck },
     { id: 'patients', label: 'Patients', icon: Users },

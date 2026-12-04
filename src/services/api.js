@@ -45,6 +45,38 @@ api.interceptors.response.use(
    API Endpoints
    ========================================================================== */
 
+export const configService = {
+  // Runtime deployment flags (e.g. whether credential-free testing is on).
+  get: () => api.get('/config'),
+};
+
+export const accommodationService = {
+  packages: (params) => api.get('/accommodation/packages', { params }),
+  savePackage: (data) => api.post('/accommodation/packages', data),
+  wards: () => api.get('/accommodation/wards'),
+  createWard: (data) => api.post('/accommodation/wards', data),
+  createRoom: (data) => api.post('/accommodation/rooms', data),
+  assignBed: (data) => api.post('/accommodation/beds', data),
+  admissions: (params) => api.get('/accommodation/admissions', { params }),
+  quote: (params) => api.get('/accommodation/quote', { params }),
+  services: (params) => api.get('/services', { params }),
+  saveService: (data) => api.post('/services', data),
+};
+
+export const catalogueService = {
+  search: (params) => api.get('/catalogue/items', { params }),
+  get: (params) => api.get('/catalogue/items', { params }),
+  meta: () => api.get('/catalogue/meta'),
+  saveItem: (data) => api.post('/catalogue/items', data),
+  history: (params) => api.get('/catalogue/history', { params }),
+  overrides: (params) => api.get('/catalogue/overrides', { params }),
+  saveOverride: (data) => api.post('/catalogue/overrides', data),
+  removeOverride: (data) => api.delete('/catalogue/overrides', { data }),
+  import: (data) => api.post('/catalogue/import', data),
+  imports: (params) => api.get('/catalogue/imports', { params }),
+  resolve: (data) => api.post('/catalogue/resolve', data),
+};
+
 export const authService = {
   register: (userData) => api.post('/auth/register', userData),
   login: (credentials) => api.post('/auth/login', credentials),

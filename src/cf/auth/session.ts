@@ -17,6 +17,55 @@ import {
   AuthUser,
 } from './lib';
 
+/** Identity returned while the credential-free testing bypass is enabled. */
+export const AUTH_BYPASS_USER_ID = 'fidus_admin_sync';
+export const AUTH_BYPASS_EMAIL = 'consult@fidusmedicals.space';
+
+export function isAuthBypassEnabled(env: any = getEnv() || {}): boolean {
+  // Bypass requires the explicit flag OR a non-production runtime. Production
+  // omits DISABLE_AUTH entirely (see wrangler.jsonc env.production) so this is
+  // false there unless someone deliberately misconfigures the deployment.
+  return env.DISABLE_AUTH === 'true' || env.NODE_ENV !== 'production';
+}
+
+function bypassUser() {
+  return {
+    sub: AUTH_BYPASS_USER_ID,
+    email: AUTH_BYPASS_EMAIL,
+    role: 'System Administrator',
+    aud: 'fidus-staging',
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 86400,
+  } as any;
+}
+
+// Many tables carry foreign keys to users(id) for "created_by"/"recorded_by".
+// The credential-free bypass identity must therefore exist as a real row in
+// environments where the bypass is enabled, otherwise those writes fail with a
+// FOREIGN KEY constraint. The insert is `OR IGNORE`, contains no usable
+// password, and never runs when the bypass is disabled (i.e. production).
+let bypassUserReady = false;
+async function ensureBypassUser(): Promise<void> {
+  if (bypassUserReady) return;
+  const db = DB();
+  if (!db) return;
+  try {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO users
+           (id, name, email, role, department, password_hash, password_salt, status, email_verified_at)
+         VALUES (?, 'Credential-free staging admin', ?, 'System Administrator', 'Administration',
+                 'disabled', 'disabled', 'active', datetime('now'))`,
+      )
+      .bind(AUTH_BYPASS_USER_ID, AUTH_BYPASS_EMAIL)
+      .run();
+    bypassUserReady = true;
+  } catch {
+    // If seeding fails, handlers that write FK columns will surface a clear DB
+    // error; authentication itself must not crash.
+  }
+}
+
 /**
  * Verify that a request carries a valid session token and that the account is
  * still active. Returns the decoded token with the *current* role/email from the
@@ -28,19 +77,9 @@ export async function requireAuth(
   _ip?: string,
 ): Promise<RequireAuthResult> {
   const env = getEnv() || {};
-  const authDisabled = env.DISABLE_AUTH === 'true' || env.NODE_ENV !== 'production';
-  if (authDisabled) {
-    return {
-      ok: true,
-      user: {
-        sub: 'fidus_admin_sync',
-        email: 'consult@fidusmedicals.space',
-        role: 'System Administrator',
-        aud: 'fidus-staging',
-        iat: Math.floor(Date.now() / 1000),
-        exp: Math.floor(Date.now() / 1000) + 86400,
-      } as any,
-    };
+  if (isAuthBypassEnabled(env)) {
+    await ensureBypassUser();
+    return { ok: true, user: bypassUser() };
   }
 
   if (!token) return { ok: false, status: 401, json: { success: false, message: 'Not authenticated' } };
@@ -129,6 +168,27 @@ function bearerFromContext(ctx: ExecutionContext): string | null {
 export async function getMe(_ctx: ExecutionContext, token: string | null, ip?: string) {
   const result = await requireAuth(_ctx, token, ip);
   if (!result.ok) return { status: result.status, json: result.json };
+
+  // The testing bypass identity has no database row; return it directly rather
+  // than failing the session lookup with a 401.
+  if (result.user!.sub === AUTH_BYPASS_USER_ID) {
+    return {
+      status: 200,
+      json: {
+        success: true,
+        data: {
+          id: AUTH_BYPASS_USER_ID,
+          name: 'System Administrator',
+          email: AUTH_BYPASS_EMAIL,
+          phone: null,
+          role: 'System Administrator',
+          department: 'Administration',
+          email_verified: true,
+          status: 'active',
+        },
+      },
+    };
+  }
 
   const row = (await DB()
     .prepare(

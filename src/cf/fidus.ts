@@ -16,9 +16,15 @@ import * as patientRecords from './patient_records';
 import * as staffDashboard from './staff_dashboard';
 import * as beds from './beds';
 import * as documents from './documents';
+import * as accommodation from './accommodation';
+import * as catalogue from './catalogue';
+import * as pharmacy from './pharmacy';
+import * as lims from './lims';
+import * as printDocs from './print_docs';
 
 const ALLOWED_METHODS: Record<string, string[]> = {
   '/api/health': ['GET', 'OPTIONS'],
+  '/api/config': ['GET', 'OPTIONS'],
   '/api/auth/register': ['POST', 'OPTIONS'],
   '/api/auth/login': ['POST', 'OPTIONS'],
   '/api/auth/logout': ['POST', 'OPTIONS'],
@@ -79,6 +85,19 @@ const ALLOWED_METHODS: Record<string, string[]> = {
   '/api/workflows/lab/status': ['POST','OPTIONS'],
   '/api/workflows/radiology/status': ['POST','OPTIONS'],
   '/api/workflows/pharmacy/dispense': ['POST','OPTIONS'],
+  '/api/pharmacy/items': ['GET','POST','OPTIONS'],
+  '/api/pharmacy/batches': ['GET','OPTIONS'],
+  '/api/pharmacy/stock/receive': ['POST','OPTIONS'],
+  '/api/pharmacy/stock/adjust': ['POST','OPTIONS'],
+  '/api/pharmacy/dispense': ['POST','OPTIONS'],
+  '/api/pharmacy/dispenses': ['GET','OPTIONS'],
+  '/api/pharmacy/reports/stock': ['GET','OPTIONS'],
+  '/api/lims/specimens': ['GET','POST','OPTIONS'],
+  '/api/lims/specimens/status': ['POST','OPTIONS'],
+  '/api/lims/specimen': ['GET','OPTIONS'],
+  '/api/lims/specimens/label': ['GET','OPTIONS'],
+  '/api/lims/results': ['POST','OPTIONS'],
+  '/api/lims/results/verify': ['POST','OPTIONS'],
   '/api/workflows/billing/payments': ['GET','POST','OPTIONS'],
   '/api/workflows/billing/payments/verify': ['POST','OPTIONS'],
   '/api/staff/patients': ['GET','OPTIONS'],
@@ -99,6 +118,28 @@ const ALLOWED_METHODS: Record<string, string[]> = {
   '/api/documents': ['GET','POST','OPTIONS'],
   '/api/documents/file': ['GET','OPTIONS'],
   '/api/documents/item': ['DELETE','OPTIONS'],
+  '/api/accommodation/packages': ['GET','POST','OPTIONS'],
+  '/api/accommodation/wards': ['GET','POST','OPTIONS'],
+  '/api/accommodation/rooms': ['POST','OPTIONS'],
+  '/api/accommodation/beds': ['POST','OPTIONS'],
+  '/api/accommodation/admissions': ['GET','OPTIONS'],
+  '/api/accommodation/quote': ['GET','OPTIONS'],
+  '/api/services': ['GET','POST','OPTIONS'],
+  '/api/catalogue/items': ['GET','POST','OPTIONS'],
+  '/api/catalogue/meta': ['GET','OPTIONS'],
+  '/api/catalogue/history': ['GET','OPTIONS'],
+  '/api/catalogue/overrides': ['GET','POST','DELETE','OPTIONS'],
+  '/api/catalogue/import': ['POST','OPTIONS'],
+  '/api/catalogue/imports': ['GET','OPTIONS'],
+  '/api/catalogue/resolve': ['POST','OPTIONS'],
+  '/api/print/invoice': ['GET','OPTIONS'],
+  '/api/print/receipt': ['GET','OPTIONS'],
+  '/api/print/lab-report': ['GET','OPTIONS'],
+  '/api/print/prescription': ['GET','OPTIONS'],
+  '/api/print/discharge-summary': ['GET','OPTIONS'],
+  '/api/print/patient-statement': ['GET','OPTIONS'],
+  '/api/export/invoices.csv': ['GET','OPTIONS'],
+  '/api/export/payments.csv': ['GET','OPTIONS'],
 };
 
 function json(body: any, status = 200, headers?: HeadersInit): Response {
@@ -212,6 +253,11 @@ async function handleApi(ctx: ExecutionContext, req: Request, pathname: string, 
         time: new Date().toISOString(),
         version: isProduction ? 'production' : 'staging',
       });
+    }
+
+    case '/api/config': {
+      const r = await accommodation.getRuntimeConfig(ctx);
+      return json(r.json, r.status);
     }
 
     case '/api/auth/register': {
@@ -399,8 +445,19 @@ async function handleApi(ctx: ExecutionContext, req: Request, pathname: string, 
     case '/api/workflows/billing/invoices': { const r = method==='GET'?await workflows.listWorkflowItems(ctx,bearerToken(req),'invoice',ip):await workflows.createInvoice(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
     case '/api/workflows/appointments/status': { const r = await workflows.updateAppointmentStatus(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
     case '/api/workflows/lab/status': { const r = await workflows.updateLabStatus(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/lims/specimens': { const r = method==='GET'?await lims.listSpecimens(ctx,bearerToken(req),req.url,ip):await lims.createSpecimen(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/lims/specimens/status': { const r = await lims.transitionSpecimen(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/lims/results': { const r = await lims.recordResults(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/lims/results/verify': { const r = await lims.verifyResult(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
     case '/api/workflows/radiology/status': { const r = await workflows.updateImagingStatus(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
     case '/api/workflows/pharmacy/dispense': { const r = await workflows.dispensePrescription(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/pharmacy/items': { const r = method==='GET'?await pharmacy.listItems(ctx,bearerToken(req),ip):await pharmacy.upsertItem(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/pharmacy/batches': { const r = await pharmacy.listBatches(ctx,bearerToken(req),req.url,ip); return json(r.json,r.status); }
+    case '/api/pharmacy/stock/receive': { const r = await pharmacy.receiveStock(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/pharmacy/stock/adjust': { const r = await pharmacy.adjustStock(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/pharmacy/dispense': { const r = await pharmacy.dispense(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
+    case '/api/pharmacy/dispenses': { const r = await pharmacy.listDispenses(ctx,bearerToken(req),ip); return json(r.json,r.status); }
+    case '/api/pharmacy/reports/stock': { const r = await pharmacy.stockReport(ctx,bearerToken(req),req.url,ip); return json(r.json,r.status); }
     case '/api/workflows/billing/payments': { const r = method==='GET'?await workflows.listPayments(ctx,bearerToken(req),req.url,ip):await workflows.recordPayment(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
     case '/api/workflows/billing/payments/verify': { const r = await workflows.verifyPayment(ctx,bearerToken(req),await readBodyJson(req),ip); return json(r.json,r.status); }
     case '/api/staff/patients': { const r = await workflows.listPatientsDirectory(ctx,bearerToken(req),req.url,ip); return json(r.json,r.status); }
@@ -428,7 +485,99 @@ async function handleApi(ctx: ExecutionContext, req: Request, pathname: string, 
       return json(r.json, r.status);
     }
 
+    case '/api/accommodation/packages': {
+      const r = method === 'GET'
+        ? await accommodation.listPackages(ctx, bearerToken(req), req.url, ip)
+        : await accommodation.savePackage(ctx, bearerToken(req), await readBodyJson(req), ip);
+      return json(r.json, r.status);
+    }
+    case '/api/accommodation/wards': {
+      const r = method === 'GET'
+        ? await accommodation.listWards(ctx, bearerToken(req), ip)
+        : await accommodation.createWard(ctx, bearerToken(req), await readBodyJson(req), ip);
+      return json(r.json, r.status);
+    }
+    case '/api/accommodation/rooms': {
+      const r = await accommodation.createRoom(ctx, bearerToken(req), await readBodyJson(req), ip);
+      return json(r.json, r.status);
+    }
+    case '/api/accommodation/beds': {
+      const r = await accommodation.assignBed(ctx, bearerToken(req), await readBodyJson(req), ip);
+      return json(r.json, r.status);
+    }
+    case '/api/accommodation/admissions': {
+      const r = await accommodation.listAdmissions(ctx, bearerToken(req), req.url, ip);
+      return json(r.json, r.status);
+    }
+    case '/api/accommodation/quote': {
+      const r = await accommodation.quote(ctx, bearerToken(req), req.url, ip);
+      return json(r.json, r.status);
+    }
+    case '/api/services': {
+      const r = method === 'GET'
+        ? await accommodation.listServices(ctx, bearerToken(req), req.url, ip)
+        : await accommodation.saveService(ctx, bearerToken(req), await readBodyJson(req), ip);
+      return json(r.json, r.status);
+    }
+
+    case '/api/catalogue/items': {
+      const r = method === 'GET'
+        ? await catalogue.listCatalogue(ctx, bearerToken(req), req.url, ip)
+        : await catalogue.saveCatalogueItem(ctx, bearerToken(req), await readBodyJson(req), ip);
+      return json(r.json, r.status);
+    }
+    case '/api/catalogue/meta': {
+      const r = await catalogue.getCatalogueMeta(ctx, bearerToken(req), ip);
+      return json(r.json, r.status);
+    }
+    case '/api/catalogue/history': {
+      const r = await catalogue.listPriceHistory(ctx, bearerToken(req), req.url, ip);
+      return json(r.json, r.status);
+    }
+    case '/api/catalogue/overrides': {
+      const body = method === 'GET' ? null : await readBodyJson(req);
+      const r = method === 'GET'
+        ? await catalogue.listOverrides(ctx, bearerToken(req), req.url, ip)
+        : method === 'DELETE'
+          ? await catalogue.removeOverride(ctx, bearerToken(req), body, ip)
+          : await catalogue.saveOverride(ctx, bearerToken(req), body, ip);
+      return json(r.json, r.status);
+    }
+    case '/api/catalogue/import': {
+      const r = await catalogue.importCatalogue(ctx, bearerToken(req), await readBodyJson(req), ip);
+      return json(r.json, r.status);
+    }
+    case '/api/catalogue/imports': {
+      const r = await catalogue.listImportRuns(ctx, bearerToken(req), req.url, ip);
+      return json(r.json, r.status);
+    }
+    case '/api/catalogue/resolve': {
+      const r = await catalogue.resolveSelection(ctx, bearerToken(req), await readBodyJson(req), ip);
+      return json(r.json, r.status);
+    }
+
+    case '/api/lims/specimen': {
+      const id = String(new URL(req.url).searchParams.get('id') || '');
+      const r = await lims.getSpecimen(ctx, bearerToken(req), id, ip);
+      return json(r.json, r.status);
+    }
+    case '/api/lims/specimens/label': {
+      const id = String(new URL(req.url).searchParams.get('id') || '');
+      const r: any = await lims.barcodeLabel(ctx, bearerToken(req), id, ip);
+      if (r?.html) return new Response(r.html, { status: r.status || 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+      return json(r.json, r.status);
+    }
+
     default: {
+      // print/export endpoints (HTML/PDF-ready/CSV) — permission checked inside handlers.
+      if (method === 'GET' && pathname === '/api/print/invoice') { const r: any = await printDocs.printInvoice(ctx, bearerToken(req), req.url, ip); return r?.html ? new Response(r.html, { status: r.status||200, headers: {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'} }) : json(r.json, r.status); }
+      if (method === 'GET' && pathname === '/api/print/receipt') { const r: any = await printDocs.printReceipt(ctx, bearerToken(req), req.url, ip); return r?.html ? new Response(r.html, { status: r.status||200, headers: {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'} }) : json(r.json, r.status); }
+      if (method === 'GET' && pathname === '/api/print/lab-report') { const r: any = await printDocs.printLabReport(ctx, bearerToken(req), req.url, ip); return r?.html ? new Response(r.html, { status: r.status||200, headers: {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'} }) : json(r.json, r.status); }
+      if (method === 'GET' && pathname === '/api/print/prescription') { const r: any = await printDocs.printPrescription(ctx, bearerToken(req), req.url, ip); return r?.html ? new Response(r.html, { status: r.status||200, headers: {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'} }) : json(r.json, r.status); }
+      if (method === 'GET' && pathname === '/api/print/discharge-summary') { const r: any = await printDocs.printDischargeSummary(ctx, bearerToken(req), req.url, ip); return r?.html ? new Response(r.html, { status: r.status||200, headers: {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'} }) : json(r.json, r.status); }
+      if (method === 'GET' && pathname === '/api/print/patient-statement') { const r: any = await printDocs.printPatientStatement(ctx, bearerToken(req), req.url, ip); return r?.html ? new Response(r.html, { status: r.status||200, headers: {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'} }) : json(r.json, r.status); }
+      if (method === 'GET' && pathname === '/api/export/invoices.csv') { const r: any = await printDocs.exportInvoicesCsv(ctx, bearerToken(req), req.url, ip); return r?.csv != null ? new Response(r.csv, { status: 200, headers: {'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="${r.filename||'export.csv'}"`, 'Cache-Control':'no-store'} }) : json(r.json, r.status); }
+      if (method === 'GET' && pathname === '/api/export/payments.csv') { const r: any = await printDocs.exportPaymentsCsv(ctx, bearerToken(req), req.url, ip); return r?.csv != null ? new Response(r.csv, { status: 200, headers: {'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="${r.filename||'export.csv'}"`, 'Cache-Control':'no-store'} }) : json(r.json, r.status); }
       return notFound(pathname, true);
     }
   }
