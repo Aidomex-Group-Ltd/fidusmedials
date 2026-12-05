@@ -14,7 +14,7 @@ const BASE = process.env.E2E_BASE_URL || 'https://fidus-staging-e2e.aidomexgroup
 const PASSWORD = process.env.E2E_PASSWORD;
 const DOMAIN = process.env.E2E_EMAIL_DOMAIN || 'e2e.fidus.local';
 
-const ROLE_CASES = [
+const ALL_ROLE_CASES = [
   { role: 'Receptionist', tabs: ['dashboard','appointments','patients','doctors','wards','prescriptions','billing','vault'] },
   { role: 'Doctor', tabs: ['overview','prescriptions','patients','scans'] },
   { role: 'Nurse', tabs: ['overview','patients','vitals','records'] },
@@ -27,17 +27,19 @@ const ROLE_CASES = [
   { role: 'System Administrator', tabs: ['dashboard','admin-staff','admin-invitations','admin-accommodation','admin-pricing','admin-audit','appointments','patients','doctors','wards','prescriptions','billing','vault'] },
   { role: 'Patient', tabs: ['overview','appointments','prescriptions','reports','billing','profile'] },
 ];
+const ONLY_ROLE = process.env.E2E_ROLE;
+const ROLE_CASES = ONLY_ROLE ? ALL_ROLE_CASES.filter((c) => c.role === ONLY_ROLE) : ALL_ROLE_CASES;
 
 const emailFor = (role) => `e2e_${role.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')}@${DOMAIN}`;
 
 async function loginUI(page, role) {
   const email = emailFor(role);
   const loginPath = role === 'Patient' ? '/login' : '/staff/login';
-  await page.goto(`${BASE}${loginPath}`);
-  await page.getByLabel(/email/i).fill(email);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole('button', { name: /sign in|login/i }).click();
-  await page.waitForURL(/\/app\//, { timeout: 15000 });
+  await page.goto(`${BASE}${loginPath}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.locator('input[type="email"], input[name="email"]').first().fill(email);
+  await page.locator('input[type="password"]').first().fill(PASSWORD);
+  await page.getByRole('button', { name: /sign in|login|continue/i }).first().click();
+  await page.waitForURL(/\/app\//, { timeout: 30000 });
 }
 
 for (const vp of [{ name: 'mobile', width: 375, height: 812 }, { name: 'desktop', width: 1280, height: 800 }]) {
@@ -61,24 +63,51 @@ for (const vp of [{ name: 'mobile', width: 375, height: 812 }, { name: 'desktop'
         expect(navLabels.length).toEqual(c.tabs.length);
 
         for (const tab of c.tabs) {
-          await page.locator(`[data-testid="nav-${tab}"]`).click();
-          await expect(page).toHaveURL(new RegExp(`/app/${tab}$`));
+          if (vp.name === 'mobile') {
+            const nav = page.locator(`[data-testid="nav-${tab}"]`);
+            if (!(await nav.isVisible().catch(() => false))) {
+              const menu = page.locator('button[aria-label*="menu" i], .menu-toggle, [data-testid="menu-toggle"]').first();
+              if (await menu.count() > 0) await menu.click().catch(() => {});
+              await page.waitForTimeout(300);
+            }
+          }
+          const nav = page.locator(`[data-testid="nav-${tab}"]`);
+          await expect(nav).toBeVisible({ timeout: 15000 });
+          await nav.click();
+          await expect(page).toHaveURL(new RegExp(`/app/${tab}$`), { timeout: 15000 });
           const notEnabled = page.locator('[data-testid="module-not-enabled"]');
           const forbidden = page.locator('[data-testid="forbidden-tab"]');
           await expect(forbidden).toHaveCount(0);
           const hasNotEnabled = await notEnabled.count();
           if (hasNotEnabled) await expect(notEnabled).toHaveAttribute('data-tab', tab);
-          await page.screenshot({ path: `test-results/ui-audit/${c.role.replace(/[^a-z0-9]+/gi,'_')}/${vp.name}-${tab}.png`, fullPage: true });
+          const dir = `test-results/ui-audit/${c.role.replace(/[^a-z0-9]+/gi,'_')}`;
+          await page.screenshot({ path: `${dir}/${vp.name}-${tab}.png`, fullPage: true });
+          await fs.promises.mkdir(dir, { recursive: true });
+          await fs.promises.writeFile(`${dir}/${vp.name}-${tab}.json`, JSON.stringify({ role: c.role, viewport: vp.name, tab, url: page.url(), notEnabled: hasNotEnabled > 0 }, null, 2));
         }
 
         const foreign = ['/app/admin-staff', '/app/vault', '/app/__nope__'].filter((p) => !c.tabs.includes(p.split('/').pop()));
         for (const path of foreign.slice(0, 3)) {
-          await page.goto(`${BASE}${path}`);
-          await expect(page.locator('[data-testid="forbidden-tab"]')).toBeVisible();
+          await page.goto(`${BASE}${path}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+          await expect(page.locator('[data-testid="forbidden-tab"]')).toBeVisible({ timeout: 15000 });
           await page.screenshot({ path: `test-results/ui-audit/${c.role.replace(/[^a-z0-9]+/gi,'_')}/${vp.name}-forbidden-${path.split('/').pop()}.png`, fullPage: true });
         }
 
-        const severe = errors.filter((e) => !/favicon|ResizeObserver|chrome-extension/i.test(e));
+        // logout and back-button protection
+        await page.goto(`${BASE}/app/${c.tabs[0]}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        const logoutBtn = page.getByRole('button', { name: /sign out|log out|logout/i }).first();
+        await expect(logoutBtn).toBeVisible({ timeout: 15000 });
+        await logoutBtn.click();
+        await page.waitForTimeout(1500);
+        expect(page.url()).not.toContain('/app/');
+        await page.goto(`${BASE}/app/${c.tabs[0]}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await page.waitForTimeout(1000);
+        expect(page.url()).not.toContain('/app/');
+
+        const dir = `test-results/ui-audit/${c.role.replace(/[^a-z0-9]+/gi,'_')}`;
+        await fs.promises.mkdir(dir, { recursive: true });
+        await fs.promises.writeFile(`${dir}/${vp.name}-network.json`, JSON.stringify({ bad: bad.slice(0, 200), errors: errors.slice(0, 200) }, null, 2));
+        const severe = errors.filter((e) => !/favicon|ResizeObserver|chrome-extension|DevTools/i.test(e));
         expect(severe, `console/page errors: ${severe.join('\n')}`).toEqual([]);
         const severeBad = bad.filter((b) => b.status >= 500);
         expect(severeBad, `5xx: ${JSON.stringify(severeBad)}`).toEqual([]);

@@ -110,6 +110,7 @@ export const StaffLogin = ({ onNavigateHome }) => {
                 <button
                   type="button"
                   className="cp-pw-toggle"
+                  data-testid="password-toggle"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                 >
