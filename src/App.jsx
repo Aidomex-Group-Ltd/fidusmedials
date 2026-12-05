@@ -88,64 +88,9 @@ function DevAuthSettings({ onClose }) {
   );
 }
 
-// Pages available to each role, in sidebar order. URLs are /app/<tab>.
-// The administration tabs must be listed here or the router treats a direct
-// link (or a sidebar click) as invalid and rewrites it back to the dashboard.
-const ADMIN_TABS = [
-  'dashboard',
-  'admin-staff',
-  'admin-invitations',
-  'admin-accommodation',
-  'admin-pricing',
-  'admin-audit',
-  'appointments',
-  'patients',
-  'doctors',
-  'wards',
-  'prescriptions',
-  'billing',
-  'vault',
-];
-
-// Front-desk staff keep the operational pages but not the System
-// Administrator modules.
-const RECEPTION_TABS = ADMIN_TABS.filter((tab) => !tab.startsWith('admin-'));
-
-const DOCTOR_TABS = ['overview', 'prescriptions', 'patients', 'scans'];
-const LAB_TABS = ['overview', 'samples', 'results', 'reports'];
-const PHARMACY_TABS = ['overview', 'inventory', 'prescriptions', 'favorites'];
-const RADIOLOGY_TABS = ['overview', 'exams', 'reports', 'inventory'];
-const FINANCE_TABS = ['dashboard', 'invoices', 'payments', 'reports'];
-
-// Every role the Worker accepts has an explicit tab list. This is both a UX
-// map and an authorization boundary: an unmapped role must not inherit the
-// administrator workspace by falling through a default.
-export const ROLE_TABS = {
-  Admin: ADMIN_TABS,
-  Administrator: ADMIN_TABS,
-  'System Administrator': ADMIN_TABS,
-  'Facility Administrator': ADMIN_TABS,
-  Receptionist: RECEPTION_TABS,
-  'Records Officer': RECEPTION_TABS,
-  Doctor: DOCTOR_TABS,
-  'Medical Director': DOCTOR_TABS,
-  Patient: ['overview', 'appointments', 'prescriptions', 'reports', 'billing', 'profile'],
-  Nurse: ['overview', 'patients', 'vitals', 'records'],
-  Midwife: ['overview', 'antenatal', 'deliveries', 'postnatal'],
-  Clinician: ['overview', 'patients', 'diagnoses', 'referrals'],
-  'Laboratory Staff': LAB_TABS,
-  'Laboratory Personnel': LAB_TABS,
-  'Pharmacy Staff': PHARMACY_TABS,
-  Pharmacist: PHARMACY_TABS,
-  'Radiology Staff': RADIOLOGY_TABS,
-  'Admin & Finance': FINANCE_TABS,
-  'Billing / Finance Staff': FINANCE_TABS,
-};
-
-export const DEV_ROLE = 'Admin';
-export const DEV_TABS = ROLE_TABS.Admin;
-
-const tabsForRole = (role) => ROLE_TABS[role] || [];
+import { tabsForRole, TAB_META } from './config/navigation';
+import { ModuleNotEnabled } from './components/common/ModuleNotEnabled';
+export { ROLE_TABS, DEV_ROLE, DEV_TABS } from './config/navigation';
 
 // Small history-based router: keeps the URL in sync so Back/Refresh/shared links work
 const usePath = () => {
@@ -187,18 +132,21 @@ const MainLayout = () => {
 
   const appTab = path.startsWith('/app/') ? path.slice('/app/'.length).split('/')[0] : null;
   const allowedTabs = user ? tabsForRole(user.role) : [];
-  const activeTab = allowedTabs.includes(appTab) ? appTab : allowedTabs[0];
+  const firstTab = allowedTabs[0] || null;
+  const activeTab = allowedTabs.includes(appTab) ? appTab : firstTab;
+  const forbiddenTab = Boolean(user && path.startsWith('/app/') && appTab && !allowedTabs.includes(appTab));
 
-  // Keep the URL valid for the current auth state
+  // Keep unauthenticated users out of /app; do NOT silently rewrite forbidden tabs.
   useEffect(() => {
     if (loading) return;
-    if (user && allowedTabs.length === 0) return;
-    if (user && (!path.startsWith('/app/') || appTab !== activeTab)) {
-      navigate(`/app/${activeTab}`, { replace: true });
-    } else if (!user && path.startsWith('/app')) {
+    if (!user && path.startsWith('/app')) {
       navigate('/login', { replace: true });
+      return;
     }
-  }, [user, loading, path, appTab, activeTab, navigate]);
+    if (user && path === '/app' && firstTab) {
+      navigate(`/app/${firstTab}`, { replace: true });
+    }
+  }, [user, loading, path, firstTab, navigate]);
 
   const setActiveTab = useCallback((tab) => {
     navigate(`/app/${tab}`);
@@ -272,7 +220,7 @@ const MainLayout = () => {
       <div className="app-container">
         <div className="main-content">
           <main className="page-body">
-            <div className="cp-auth-form-wrap">
+            <div className="cp-auth-form-wrap" data-testid="role-not-configured">
               <h1 className="cp-auth-title">Role not configured</h1>
               <p className="cp-auth-sub">
                 Your account role ({user.role}) does not have a staff workspace in this portal yet. Contact a
@@ -286,7 +234,33 @@ const MainLayout = () => {
     );
   }
 
+  if (forbiddenTab) {
+    return (
+      <div className="app-container">
+        {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-hidden="true" />}
+        <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+        <div className="main-content">
+          {import.meta.env.DEV && <RoleSwitcher />}
+          <Navbar onSearch={setGlobalSearch} searchQuery={globalSearch} onMenuClick={() => setSidebarOpen((open) => !open)} />
+          <main className="page-body">
+            <div className="cp-auth-form-wrap" data-testid="forbidden-tab">
+              <h1 className="cp-auth-title">403 — You do not have access to this page</h1>
+              <p className="cp-auth-sub">The page <code>/app/{appTab}</code> is not available for your role ({user.role}).</p>
+              <button type="button" className="cp-btn cp-btn-primary" onClick={() => navigate(`/app/${firstTab}`)}>Go to {TAB_META[firstTab]?.label || 'workspace'}</button>
+            </div>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
+  const NOT_ENABLED = new Set(['vitals', 'records', 'antenatal', 'deliveries', 'postnatal', 'diagnoses', 'referrals', 'inventory']);
+
   const renderActivePortal = () => {
+    if (NOT_ENABLED.has(activeTab)) {
+      const label = TAB_META[activeTab]?.label || activeTab;
+      return <ModuleNotEnabled role={user?.role} tab={activeTab} label={label} />;
+    }
     if (isDoctor) return <DoctorPortal subTab={activeTab} setSubTab={setActiveTab} />;
     if (isPatient) return <PatientPortal subTab={activeTab} setSubTab={setActiveTab} />;
     if (isNurse) return <NursePortal subTab={activeTab} setSubTab={setActiveTab} />;
@@ -296,7 +270,8 @@ const MainLayout = () => {
     if (isPharmacyStaff) return <PharmacyPortal subTab={activeTab} setSubTab={setActiveTab} />;
     if (isRadiologyStaff) return <RadiologyPortal subTab={activeTab} setSubTab={setActiveTab} />;
     if (isAdminAndFinance) return <FinancePortal subTab={activeTab} setSubTab={setActiveTab} />;
-    return <AdminPortal activeTab={activeTab} setActiveTab={setActiveTab} />;
+    if (user?.role && tabsForRole(user.role).length) return <AdminPortal activeTab={activeTab} setActiveTab={setActiveTab} />;
+    return <ModuleNotEnabled role={user?.role} tab={activeTab} label={TAB_META[activeTab]?.label || activeTab} />;
   };
 
   // Dev-only shadow CMS is now opt-in. By default `vite` renders the real

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useToast } from '../context/ToastContext';
 import { authService } from '../services/api';
-import { ArrowLeft, CheckCircle, AlertCircle, Mail, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle, AlertCircle, Mail, RefreshCw } from 'lucide-react';
 
 export const PatientVerifyEmail = ({ onNavigateLogin, onNavigateHome }) => {
   const toast = useToast();
