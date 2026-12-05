@@ -123,7 +123,7 @@ function mapRoom(row: any) {
  */
 export async function getRuntimeConfig(_ctx?: Ctx) {
   const env = (auth as any).getEnv?.() || {};
-  const authDisabled = env.DISABLE_AUTH === 'true' || env.NODE_ENV !== 'production';
+  const authDisabled = env.NODE_ENV !== 'production' && env.DISABLE_AUTH === 'true';
   return ok({
     authDisabled,
     environment: env.NODE_ENV === 'production' ? 'production' : 'development',

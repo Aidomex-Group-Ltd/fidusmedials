@@ -17,15 +17,12 @@ import {
   AuthUser,
 } from './lib';
 
-/** Identity returned while the credential-free testing bypass is enabled. */
-export const AUTH_BYPASS_USER_ID = 'fidus_admin_sync';
-export const AUTH_BYPASS_EMAIL = 'consult@fidusmedicals.space';
+import { AUTH_BYPASS_USER_ID, AUTH_BYPASS_EMAIL, isAuthBypassEnabled as isAuthBypassEnabledRule } from './bypass';
+
+export { AUTH_BYPASS_USER_ID, AUTH_BYPASS_EMAIL };
 
 export function isAuthBypassEnabled(env: any = getEnv() || {}): boolean {
-  // Bypass requires the explicit flag OR a non-production runtime. Production
-  // omits DISABLE_AUTH entirely (see wrangler.jsonc env.production) so this is
-  // false there unless someone deliberately misconfigures the deployment.
-  return env.DISABLE_AUTH === 'true' || env.NODE_ENV !== 'production';
+  return isAuthBypassEnabledRule(env);
 }
 
 function bypassUser() {
@@ -46,6 +43,7 @@ function bypassUser() {
 // password, and never runs when the bypass is disabled (i.e. production).
 let bypassUserReady = false;
 async function ensureBypassUser(): Promise<void> {
+  if (!isAuthBypassEnabled(getEnv() || {})) return;
   if (bypassUserReady) return;
   const db = DB();
   if (!db) return;
