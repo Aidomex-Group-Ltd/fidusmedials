@@ -28,6 +28,7 @@ import {
   recordFailedLogin,
   verifyCredentials,
 } from './patient';
+import { verifyTOTP, hexToBase32 } from './totp';
 
 // ---------------------------------------------------------------------------
 // Roles + departments
@@ -160,8 +161,45 @@ export async function staffLogin(ctx: ExecutionContext, body: any, ip?: string) 
     return { status: 403, json: { success: false, message: 'Staff account is not active. Contact an administrator.' } };
   }
 
+  // MFA enforcement: administrators (and any account with mfa_enforced) must
+  // complete TOTP when enrolled/enforced. This closes the bypass where a
+  // privileged account could skip MFA by using the normal staff login path.
+  const env = getEnv() || {};
+  const mfaEnforced = env?.REQUIRED_ADMIN_MFA === '1' || Number((row as any).mfa_enforced || 0) === 1;
+  let mfaEnrolled = false;
+  let totpSecretHex: string | null = null;
+  try {
+    const mfaRow = (await DB()
+      .prepare(`SELECT secret_hex, verified_at FROM mfa_enrollments WHERE user_id = ? AND method = 'totp' AND verified_at IS NOT NULL`)
+      .bind(row.id)
+      .first()) as any;
+    mfaEnrolled = !!mfaRow?.secret_hex;
+    totpSecretHex = mfaRow?.secret_hex || null;
+  } catch {
+    // Table may not exist on very old envs; fall through to password-only only
+    // when MFA is not explicitly enforced.
+  }
+  if (mfaEnforced || mfaEnrolled) {
+    const code = String(body?.totp_code || body?.totpCode || '').trim();
+    if (!code) {
+      return {
+        status: 401,
+        json: {
+          success: false,
+          code: 'MFA_REQUIRED',
+          mfa_required: true,
+          message: 'A TOTP code is required for this account.',
+        },
+      };
+    }
+    if (!totpSecretHex || !(await verifyTOTP(hexToBase32(totpSecretHex), code))) {
+      await audit(ctx, 'staff_login_mfa_failed', { id: row.id, email: row.email, role: row.role }, row.id, 'user', { reason: 'invalid_totp' }, ip);
+      return { status: 401, json: { success: false, code: 'MFA_INVALID', message: 'Invalid TOTP code.' } };
+    }
+  }
+
   await clearFailedLogin(row.id);
-  await audit(ctx, 'user_login', { id: row.id, email: row.email, role: row.role }, row.id, 'user', { role: row.role }, ip);
+  await audit(ctx, 'user_login', { id: row.id, email: row.email, role: row.role }, row.id, 'user', { role: row.role, mfa: mfaEnforced || mfaEnrolled }, ip);
 
   const token = await issueSession({ id: row.id, email: row.email, role: row.role }, ip);
   const fresh = (await DB()

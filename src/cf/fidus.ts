@@ -25,6 +25,7 @@ import * as printDocs from './print_docs';
 const ALLOWED_METHODS: Record<string, string[]> = {
   '/api/health': ['GET', 'OPTIONS'],
   '/api/config': ['GET', 'OPTIONS'],
+  '/api/runtime-config': ['GET', 'OPTIONS'],
   '/api/auth/register': ['POST', 'OPTIONS'],
   '/api/auth/login': ['POST', 'OPTIONS'],
   '/api/auth/logout': ['POST', 'OPTIONS'],
@@ -256,7 +257,8 @@ async function handleApi(ctx: ExecutionContext, req: Request, pathname: string, 
       });
     }
 
-    case '/api/config': {
+    case '/api/config':
+    case '/api/runtime-config': {
       const r = await accommodation.getRuntimeConfig(ctx);
       return json(r.json, r.status);
     }

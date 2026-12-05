@@ -38,7 +38,7 @@ import {
 
 const CREDENTIAL_COLUMNS = `id, name, email, phone, role, department, password_hash, password_salt,
   created_at, updated_at, deleted_at, email_verified_at, status,
-  failed_login_count, locked_until, token_version`;
+  failed_login_count, locked_until, token_version, mfa_enforced`;
 
 export async function findUserByContact(identifier: string): Promise<UserRow | null> {
   const db = DB();

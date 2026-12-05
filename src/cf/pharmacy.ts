@@ -22,8 +22,8 @@ const rows = (res: any): any[] => (Array.isArray(res) ? res : res?.results || []
 const uid = (p = 'ph_') => p + crypto.randomUUID().replace(/-/g, '');
 const ok = (data: any, status = 200) => ({ status, json: { success: true, data } });
 const err = (message: string, status = 400) => ({ status, json: { success: false, message } });
-const BYPASS_ACTOR_ID = 'fidus_admin_sync';
-const actorRef = (user: any): string | null => (user?.sub && user.sub !== BYPASS_ACTOR_ID ? user.sub : null);
+import { AUTH_BYPASS_USER_ID } from './auth/bypass';
+const actorRef = (user: any): string | null => (user?.sub && user.sub !== AUTH_BYPASS_USER_ID ? user.sub : null);
 const actorOf = (user: any) => ({ id: user?.sub ?? null, email: user?.email ?? null, role: user?.role ?? null });
 
 const MANAGE = ['Pharmacy Staff', 'Pharmacist', 'System Administrator', 'Administrator', 'Facility Administrator'];

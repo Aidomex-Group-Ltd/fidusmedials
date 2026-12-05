@@ -126,6 +126,8 @@ export async function getRuntimeConfig(_ctx?: Ctx) {
   const authDisabled = env.NODE_ENV !== 'production' && env.DISABLE_AUTH === 'true';
   return ok({
     authDisabled,
+    // Report the actual configured NODE_ENV honestly (never leak secrets).
+    nodeEnv: env.NODE_ENV || 'unknown',
     environment: env.NODE_ENV === 'production' ? 'production' : 'development',
     accommodationBilling: true,
   });

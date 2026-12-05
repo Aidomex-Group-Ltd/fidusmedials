@@ -40,13 +40,13 @@ function actorOf(user: any) {
   return { id: user.sub, email: user.email, role: user.role };
 }
 
+import { AUTH_BYPASS_USER_ID } from './auth/bypass';
 // Foreign-key-safe actor reference. The credential-free staging bypass uses a
 // synthetic identity that has no `users` row, so FK columns that reference
 // users(id) must store NULL for it. The audit log keeps the synthetic id.
-const BYPASS_ACTOR_ID = 'fidus_admin_sync';
 function actorRef(user: any): string | null {
   const id = user?.sub;
-  if (!id || id === BYPASS_ACTOR_ID) return null;
+  if (!id || id === AUTH_BYPASS_USER_ID) return null;
   return id;
 }
 
