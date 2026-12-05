@@ -38,6 +38,16 @@ async function login(role) {
 }
 
 async function main() {
+  // runtime-config check
+  const rcRes = await fetch(`${BASE}/api/runtime-config`);
+  const rc = await rcRes.json().catch(() => ({}));
+  console.log(JSON.stringify({ check: 'runtime_config', status: rcRes.status, body: rc }));
+  if (rc?.data?.authDisabled !== false) {
+    console.error(`FAIL runtime-config.authDisabled expected false on e2e worker, got ${rc?.data?.authDisabled}`);
+    process.exit(1);
+  }
+  console.log('PASS runtime-config.authDisabled=false');
+
   const results = [];
   let patientToken = null;
   for (const role of ROLES) {
