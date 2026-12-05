@@ -8,7 +8,12 @@
     "build": "vite build",
     "lint": "oxlint",
     "test": "node --test",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "deploy:staging": "vite build && wrangler deploy",
+    "deploy:e2e": "CLOUDFLARE_ENV=staging-e2e vite build && wrangler deploy",
+    "e2e:prove": "node scripts/prove_logins.js",
+    "e2e:seed": "node scripts/seed_e2e_users.js --remote --yes",
+    "rbac:prove": "node scripts/rbac_proofs.js"
   },
   "dependencies": {
     "axios": "^1.19.0",

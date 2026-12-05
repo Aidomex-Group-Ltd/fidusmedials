@@ -7,6 +7,10 @@
  *   E2E_PASSWORD='...' node scripts/prove_logins.js
  *   E2E_PASSWORD='...' E2E_BASE_URL='https://fidus-staging-e2e.aidomexgroupltd.workers.dev' node scripts/prove_logins.js
  */
+import fs from 'node:fs';
+function loadEnvFile(file){ if(!fs.existsSync(file)) return; for(const line of fs.readFileSync(file,'utf8').split(/\r?\n/)){ const m=line.match(/^([A-Z0-9_]+)=(.*)$/); if(m && !process.env[m[1]]) process.env[m[1]]=m[2]; } }
+loadEnvFile('.env.e2e');
+
 const BASE = (process.env.E2E_BASE_URL || 'https://fidus-staging-e2e.aidomexgroupltd.workers.dev').replace(/\/$/, '');
 const PASSWORD = process.env.E2E_PASSWORD;
 const DOMAIN = process.env.E2E_EMAIL_DOMAIN || 'e2e.fidus.local';
