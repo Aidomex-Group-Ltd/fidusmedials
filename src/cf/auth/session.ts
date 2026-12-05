@@ -18,6 +18,7 @@ import {
 } from './lib';
 
 import { AUTH_BYPASS_USER_ID, AUTH_BYPASS_EMAIL, isAuthBypassEnabled as isAuthBypassEnabledRule } from './bypass';
+import { normalizeRole } from './roles';
 
 export { AUTH_BYPASS_USER_ID, AUTH_BYPASS_EMAIL };
 
@@ -114,7 +115,7 @@ export async function requireAuth(
 
   return {
     ok: true,
-    user: { ...decoded, role: row.role, email: row.email },
+    user: { ...decoded, role: normalizeRole(row.role), email: row.email },
   };
 }
 

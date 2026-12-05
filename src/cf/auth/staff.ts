@@ -29,6 +29,7 @@ import {
   verifyCredentials,
 } from './patient';
 import { verifyTOTP, hexToBase32 } from './totp';
+import { normalizeRole } from './roles';
 
 // ---------------------------------------------------------------------------
 // Roles + departments
@@ -92,7 +93,7 @@ export const isSystemAdmin = (user?: { role?: string } | null): boolean =>
   !!user && user.role === 'System Administrator';
 
 export const canManageStaff = (user?: { role?: string } | null): boolean =>
-  !!user && ['System Administrator', 'Administrator', 'Facility Administrator'].includes(String(user.role));
+  !!user && ['System Administrator', 'Administrator', 'Facility Administrator'].includes(normalizeRole(String(user.role)));
 
 export const isBootstrapSystemAdminEmail = (email?: string | null): boolean =>
   !!email && (BOOTSTRAP_SYSTEM_ADMINS as readonly string[]).includes(String(email).toLowerCase());

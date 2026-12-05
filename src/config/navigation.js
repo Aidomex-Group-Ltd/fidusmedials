@@ -1,3 +1,4 @@
+import { normalizeRole } from './roles';
 import {
   LayoutDashboard,
   CalendarCheck,
@@ -127,6 +128,8 @@ export const ROLE_META = {
   'Billing / Finance Staff': { title: 'Finance Suite', icon: PiggyBank, badge: 'Finance Ops' },
 };
 
-export const tabsForRole = (role) => ROLE_TABS[role] || [];
+export const tabsForRole = (role) => ROLE_TABS[normalizeRole(role)] || [];
 export const DEV_ROLE = 'Admin';
 export const DEV_TABS = ROLE_TABS.Admin;
+export function metaForRole(role) { return ROLE_META[normalizeRole(role)] || null; }
+

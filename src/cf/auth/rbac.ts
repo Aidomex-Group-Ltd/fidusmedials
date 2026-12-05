@@ -9,6 +9,7 @@
 // table when a live value is needed.
 
 import { DB, AuthUser, rows as rowsOf } from './lib';
+import { normalizeRole } from './roles';
 
 export const ALL_PERMISSIONS = [
   'patients:read', 'patients:write', 'patients:register',
@@ -84,7 +85,7 @@ export const ROLE_PERMISSION_SUMMARY: Record<string, PermissionCode[]> = {
 };
 
 export function permissionsForRole(role: string): PermissionCode[] {
-  return ROLE_PERMISSION_SUMMARY[role] || [];
+  return ROLE_PERMISSION_SUMMARY[normalizeRole(role)] || [];
 }
 
 /** True when an account is suspended or has had access revoked. */
@@ -95,8 +96,9 @@ export function isInactive(actor?: AuthUser | null): boolean {
 }
 
 export function hasRolePermission(role: string, permission: string): boolean {
-  if (role === 'System Administrator') return true;
-  return permissionsForRole(role).includes(permission as PermissionCode);
+  const r = normalizeRole(role);
+  if (r === 'System Administrator') return true;
+  return permissionsForRole(r).includes(permission as PermissionCode);
 }
 
 /**

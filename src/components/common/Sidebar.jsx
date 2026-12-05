@@ -1,13 +1,13 @@
 import React from 'react';
 import { LogOut, Shield } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { ROLE_META, TAB_META, tabsForRole } from '../../config/navigation';
+import { TAB_META, tabsForRole, metaForRole } from '../../config/navigation';
 
 export const Sidebar = ({ activeTab, setActiveTab, isOpen = false, onClose }) => {
   const { user, logout } = useAuth();
   const role = user?.role || '';
   const tabs = tabsForRole(role);
-  const roleMeta = ROLE_META[role] || { title: 'Staff account', icon: Shield, badge: 'No workspace' };
+  const roleMeta = metaForRole(role) || { title: 'Staff account', icon: Shield, badge: 'No workspace' };
   const PortalIcon = roleMeta.icon || Shield;
 
   return (
